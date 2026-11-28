@@ -54,6 +54,8 @@ const (
 	flagNVProxyGPUWeight         = "nvproxy-gpu-weight"
 	flagNVProxyGPUMemLimit       = "nvproxy-gpu-memory-limit"
 	flagNVProxyGPUMemLimitPerDev = "nvproxy-gpu-memory-limit-per-device"
+	flagNVProxyManagedMemLimit   = "nvproxy-managed-memory-limit"
+	flagNVProxyManagedMemFloor   = "nvproxy-managed-memory-floor"
 	flagNVProxyMinComputePreempt = "nvproxy-min-compute-preemption"
 	flagNVProxyGPUPreempt        = "nvproxy-gpu-preempt"
 	flagNVProxyGPUUnschedule     = "nvproxy-gpu-unschedule"
@@ -206,6 +208,8 @@ func RegisterFlags(flagSet *flag.FlagSet) {
 	flagSet.Bool(flagNVProxyGPUUnschedule, false, "DO NOT USE: take the sandbox's GPU channel groups off the runlist for the rest of each period once its share of the GPU ends. This starves any sandbox the scheduler marks idle: an idle client keeps only the 5ms MinAllowance floor, which is enough time to fault and be counted active again but not enough GPU time to finish a unit of work and report one, so it stays idle and never recovers. Measured, a weight-100 tenant produced no output at all while its weight-25 neighbour ran unimpeded. The revocation-based limit this was meant to replace works correctly; see ~/vllm-overhead/PLAN.md. Kept only because the control it issues is ground-truthed and works, should a workload ever turn out to need it.")
 	flagSet.Uint64(flagNVProxyGPUMemLimit, 0, "maximum number of bytes of GPU memory that the sandbox may allocate, counting device memory and address space reserved for CUDA unified memory. 0 means no limit.")
 	flagSet.Uint64(flagNVProxyGPUMemLimitPerDev, 0, "maximum number of bytes of device memory that the sandbox may allocate on any one GPU, and the size each GPU reports to it. Needed for a sandbox given a share of several GPUs, where --nvproxy-gpu-memory-limit bounds only the total. Unified memory is not attributable to a GPU and counts against --nvproxy-gpu-memory-limit only. 0 means no limit.")
+	flagSet.Uint64(flagNVProxyManagedMemLimit, 0, "maximum number of bytes of managed memory (CUDA unified memory) the sandbox may reserve. Managed memory is paged to host under pressure; once eviction is enabled this may be set larger than the device share to overcommit. 0 means managed memory is bounded by --nvproxy-gpu-memory-limit alone.")
+	flagSet.Uint64(flagNVProxyManagedMemFloor, 0, "bytes of managed memory kept resident for the sandbox under device-wide pressure, reported to the GPU scheduler so it is honored across sandboxes. 0 means none is protected.")
 	flagSet.String("nvproxy-allowed-driver-capabilities", "utility,compute", "Comma separated list of NVIDIA driver capabilities that are allowed to be requested by the container. If 'all' is specified here, it is resolved to all driver capabilities supported in nvproxy. If 'all' is requested by the container, it is resolved to this list.")
 	flagSet.Bool("amdproxy", false, "WIP: enable support for AMD GPUs. AMD GPU support gets automatically enabled if /dev/kfd is present in the OCI spec.")
 	flagSet.Uint64(flagAMDProxyGPUMemLimit, 0, "maximum number of bytes of AMD GPU device memory that the sandbox may allocate at once. The limit is applied where the application's ioctls are interpreted, so sandboxed code cannot bypass it. 0 means no limit.")
@@ -252,6 +256,8 @@ var overrideAllowlist = map[string]struct {
 	flagMountCgroupV2:            {},
 	flagNVProxyGPUMemLimit:       {check: checkNVProxyGPUMemoryLimit},
 	flagNVProxyGPUMemLimitPerDev: {check: checkNVProxyGPUMemoryLimitPerDevice},
+	flagNVProxyManagedMemLimit:   {check: checkNVProxyManagedMemoryLimit},
+	flagNVProxyManagedMemFloor:   {check: checkNVProxyManagedMemoryFloor},
 	flagNVProxyGPUComputePct:     {check: checkNVProxyGPUComputePercent},
 	flagNVProxyGPUWeight:         {check: checkNVProxyGPUWeight},
 	flagNVProxyMinComputePreempt: {check: checkNVProxyMinComputePreemption},
@@ -478,6 +484,42 @@ func checkNVProxyGPUMemoryLimitPerDevice(c *Config, name string, value string) e
 	}
 	if limit == 0 || limit > c.NVProxyGPUMemoryLimitPerDevice {
 		return fmt.Errorf("%s=%q exceeds the limit of %d bytes configured on the runtime; annotations may only lower it", name, value, c.NVProxyGPUMemoryLimitPerDevice)
+	}
+	return nil
+}
+
+// checkNVProxyManagedMemoryLimit is checkNVProxyGPUMemoryLimit for the managed
+// (CUDA unified) memory cap: it can be lowered but not raised.
+func checkNVProxyManagedMemoryLimit(c *Config, name string, value string) error {
+	limit, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid %s annotation %q: %w", name, value, err)
+	}
+	if c.NVProxyManagedMemoryLimit == 0 {
+		// The runtime imposes no managed cap, so any cap is a restriction.
+		return nil
+	}
+	if limit == 0 || limit > c.NVProxyManagedMemoryLimit {
+		return fmt.Errorf("%s=%q exceeds the limit of %d bytes configured on the runtime; annotations may only lower it", name, value, c.NVProxyManagedMemoryLimit)
+	}
+	return nil
+}
+
+// checkNVProxyManagedMemoryFloor ensures a container may only lower its managed
+// memory floor: the protected working set the runtime granted is a ceiling on
+// what it may claim, not a figure it can raise by annotating its own spec.
+// Lowering to zero (asking for no protection) is allowed.
+func checkNVProxyManagedMemoryFloor(c *Config, name string, value string) error {
+	floor, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid %s annotation %q: %w", name, value, err)
+	}
+	if c.NVProxyManagedMemoryFloor == 0 {
+		// The runtime protects nothing, so there is nothing to exceed.
+		return nil
+	}
+	if floor > c.NVProxyManagedMemoryFloor {
+		return fmt.Errorf("%s=%q exceeds the floor of %d bytes configured on the runtime; annotations may only lower it", name, value, c.NVProxyManagedMemoryFloor)
 	}
 	return nil
 }

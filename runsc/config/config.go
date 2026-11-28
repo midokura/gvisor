@@ -383,6 +383,18 @@ type Config struct {
 	// limit.
 	NVProxyGPUMemoryLimitPerDevice uint64 `flag:"nvproxy-gpu-memory-limit-per-device"`
 
+	// NVProxyManagedMemoryLimit is the maximum number of bytes of managed
+	// memory (CUDA unified memory) the sandbox may reserve. Managed memory is
+	// paged to host under pressure; once eviction is enabled this may exceed the
+	// device share. Zero means managed memory is bounded by NVProxyGPUMemoryLimit
+	// alone.
+	NVProxyManagedMemoryLimit uint64 `flag:"nvproxy-managed-memory-limit"`
+
+	// NVProxyManagedMemoryFloor is the bytes of managed memory kept resident for
+	// the sandbox under device-wide pressure, reported to the GPU scheduler.
+	// Zero means none is protected.
+	NVProxyManagedMemoryFloor uint64 `flag:"nvproxy-managed-memory-floor"`
+
 	// NVProxyMaxTimesliceUs is the longest GPU scheduler timeslice, in
 	// microseconds, that the sandbox may request for its channel groups. Zero
 	// means no limit.

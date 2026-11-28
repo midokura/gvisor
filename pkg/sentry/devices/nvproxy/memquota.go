@@ -307,6 +307,23 @@ type memAccount struct {
 	// to a GPU when reserved, so it counts against gpuLimit only.
 	gpuDevLimit uint64
 
+	// managedLimit is the maximum bytes of managed memory (CUDA unified memory,
+	// memKindUVMVA) that may be charged to this sandbox. It is a second ceiling
+	// layered on gpuLimit: managed memory still counts against gpuLimit today,
+	// so this only tightens the bound. Once the scheduler can drive page-out
+	// (see OVERCOMMIT.md), managed memory is excluded from gpuLimit and bounded
+	// by managedLimit alone, which may then be set larger than the device share
+	// to overcommit. Zero means no separate managed cap. Immutable after
+	// Register().
+	managedLimit uint64
+
+	// managedFloor is the bytes of managed memory kept resident for this sandbox
+	// even under device-wide pressure (a best-effort protected working set). The
+	// sentry reports it to the scheduler, which honors it across sandboxes when
+	// choosing what to evict; it is not enforced locally. Immutable after
+	// Register().
+	managedFloor uint64
+
 	// devVRAM is the device memory charged on each GPU, and unattributedVRAM
 	// the device memory whose GPU is unknown. Both are maintained only while
 	// gpuDevLimit is set; without it every charge is unattributed.
@@ -397,6 +414,18 @@ func (a *memAccount) admitOnLocked(kind memKind, size uint64, dev devKey) bool {
 	}
 	// Written so that a size chosen by the application cannot overflow the
 	// comparison and be wrongly admitted.
+	//
+	// Managed memory (CUDA unified memory) may be capped on its own, separately
+	// from pinned device memory. Until the scheduler can drive page-out this is
+	// only an extra ceiling, not an overcommit: managed memory still counts
+	// against gpuLimit below. Once eviction is wired (OVERCOMMIT.md), managed is
+	// excluded from the gpuLimit check and bounded by managedLimit alone, which
+	// may then exceed the device share.
+	if kind == memKindUVMVA && a.managedLimit != 0 {
+		if size > a.managedLimit || a.uvmVA > a.managedLimit-size {
+			return false
+		}
+	}
 	if a.gpuLimit != 0 {
 		used := a.vram + a.uvmVA
 		if size > a.gpuLimit || used > a.gpuLimit-size {
@@ -566,6 +595,18 @@ func (a *memAccount) usage() (vram, pinnedHost, uvmVA uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.vram, a.pinnedHost, a.uvmVA
+}
+
+// managedState reports this sandbox's managed-memory accounting for the GPU
+// scheduler: bytes of managed (CUDA unified) memory currently reserved, the
+// local managed cap (0 = none), and the protected floor. The scheduler
+// combines these across the sandboxes sharing a GPU to apply the cross-
+// container eviction order; nvproxy enforces only this sandbox's own caps. See
+// OVERCOMMIT.md.
+func (a *memAccount) managedState() (reserved, limit, floor uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.uvmVA, a.managedLimit, a.managedFloor
 }
 
 // fbInfoUnitBytes is the unit, in bytes, of the memory sizes reported by

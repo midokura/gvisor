@@ -63,6 +63,17 @@ type Options struct {
 	// that the sandbox may allocate on any one GPU. Zero means no limit.
 	GPUMemoryLimitPerDevice uint64
 
+	// ManagedMemoryLimit is the maximum number of bytes of managed memory (CUDA
+	// unified memory) the sandbox may reserve. Managed memory is paged to host
+	// under pressure; once eviction is enabled this may exceed the device share.
+	// Zero means managed memory is bounded by GPUMemoryLimit alone.
+	ManagedMemoryLimit uint64
+
+	// ManagedMemoryFloor is the bytes of managed memory kept resident for the
+	// sandbox under device-wide pressure, reported to the scheduler. Zero means
+	// none is protected.
+	ManagedMemoryFloor uint64
+
 	// MaxTimesliceUs is the longest GPU scheduler timeslice, in microseconds,
 	// that the sandbox may request. Zero means no limit.
 	MaxTimesliceUs uint64
@@ -145,6 +156,8 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 	}
 	nvp.memAcct.gpuLimit = opts.GPUMemoryLimit
 	nvp.memAcct.gpuDevLimit = opts.GPUMemoryLimitPerDevice
+	nvp.memAcct.managedLimit = opts.ManagedMemoryLimit
+	nvp.memAcct.managedFloor = opts.ManagedMemoryFloor
 	nvp.maxTimesliceUs = opts.MaxTimesliceUs
 	nvp.setTimesliceUs = opts.SetTimesliceUs
 	nvp.setInterleaveLevel = opts.SetInterleaveLevel
