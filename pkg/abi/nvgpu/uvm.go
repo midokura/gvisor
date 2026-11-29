@@ -56,7 +56,38 @@ const (
 	UVM_VALIDATE_VA_RANGE              = 72
 	UVM_CREATE_EXTERNAL_RANGE          = 73
 	UVM_MM_INITIALIZE                  = 75
+
+	// UVM_SET_GMEM_LIMIT is a gVisor-fork addition (uvm_ioctl.h base 82): set a
+	// tenant's device-resident memory cap -- per va_space, or per group when a
+	// non-zero group id is given -- and read back its resident and evicted bytes.
+	UVM_SET_GMEM_LIMIT = 82
 )
+
+// UVM_SET_GMEM_LIMIT_PARAMS is the parameter block for UVM_SET_GMEM_LIMIT, the
+// gVisor-fork gmem control ioctl. Limit and Group are inputs; ResidentBytes and
+// EvictedBytes are read back, the latter a cumulative GPU->host eviction count
+// that serves as the sandbox's swapped-to-host signal.
+//
+// +marshal
+type UVM_SET_GMEM_LIMIT_PARAMS struct {
+	_             structs.HostLayout
+	Limit         uint64
+	Group         uint64
+	ResidentBytes uint64
+	EvictedBytes  uint64
+	RMStatus      uint32
+	Pad0          [4]byte
+}
+
+// GetStatus implements hasStatusPtr.GetStatus.
+func (p *UVM_SET_GMEM_LIMIT_PARAMS) GetStatus() uint32 {
+	return p.RMStatus
+}
+
+// SetStatus implements hasStatusPtr.SetStatus.
+func (p *UVM_SET_GMEM_LIMIT_PARAMS) SetStatus(status uint32) {
+	p.RMStatus = status
+}
 
 // +marshal
 type UVM_INITIALIZE_PARAMS struct {

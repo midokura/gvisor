@@ -83,6 +83,7 @@ func uvmIoctlFilters(enabledCaps nvconf.DriverCaps) []seccomp.SyscallRule {
 	}{
 		{seccomp.EqualTo(nvgpu.UVM_INITIALIZE), compUtil},
 		{seccomp.EqualTo(nvgpu.UVM_MM_INITIALIZE), compUtil},
+		{seccomp.EqualTo(nvgpu.UVM_SET_GMEM_LIMIT), compUtil},
 		{seccomp.EqualTo(nvgpu.UVM_DEINITIALIZE), compUtil},
 		{seccomp.EqualTo(nvgpu.UVM_CREATE_RANGE_GROUP), compUtil},
 		{seccomp.EqualTo(nvgpu.UVM_DESTROY_RANGE_GROUP), compUtil},
