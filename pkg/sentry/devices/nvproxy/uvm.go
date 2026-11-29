@@ -68,9 +68,9 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	// cap, so the host kernel accounts and evicts the sandbox's managed (UVM)
 	// memory container-scoped (GVM gmem). Best-effort: a kernel without gmem
 	// support fails the ioctl, which is expected and ignored.
-	_, managedCap, _ := dev.nvp.memAcct.contract()
+	_, managedCap, managedFloor := dev.nvp.memAcct.contract()
 	dev.nvp.memAcct.setGmemCtlFD(fd.hostFD)
-	if params, err := setGmemLimit(fd.hostFD, dev.nvp.memAcct.gmemGroup, managedCap); err != nil {
+	if params, err := setGmemLimit(fd.hostFD, dev.nvp.memAcct.gmemGroup, managedCap, managedFloor); err != nil {
 		log.Debugf("nvproxy: gmem not set on uvm fd (kernel may lack gmem support): %v", err)
 	} else {
 		// gmem answered: managed memory now overcommits (admitOnLocked) and the

@@ -48,8 +48,8 @@ func uvmIoctlInvoke[Params any, PtrParams hasStatusPtr[Params]](ui *uvmIoctlStat
 // the application's, so there is no uvmIoctlState. It is best-effort: a kernel
 // without gmem support fails the ioctl, and the error is returned for the caller
 // to log and ignore.
-func setGmemLimit(hostFD int32, group, limit uint64) (nvgpu.UVM_SET_GMEM_LIMIT_PARAMS, error) {
-	params := nvgpu.UVM_SET_GMEM_LIMIT_PARAMS{Group: group, Limit: limit}
+func setGmemLimit(hostFD int32, group, limit, floor uint64) (nvgpu.UVM_SET_GMEM_LIMIT_PARAMS, error) {
+	params := nvgpu.UVM_SET_GMEM_LIMIT_PARAMS{Group: group, Limit: limit, Floor: floor}
 	_, _, errno := unix.RawSyscall(unix.SYS_IOCTL, uintptr(hostFD), uintptr(nvgpu.UVM_SET_GMEM_LIMIT), uintptr(unsafe.Pointer(&params)))
 	runtime.KeepAlive(&params)
 	if errno != 0 {

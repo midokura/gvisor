@@ -73,6 +73,7 @@ type UVM_SET_GMEM_LIMIT_PARAMS struct {
 	_             structs.HostLayout
 	Limit         uint64
 	Group         uint64
+	Floor         uint64
 	ResidentBytes uint64
 	EvictedBytes  uint64
 	RMStatus      uint32

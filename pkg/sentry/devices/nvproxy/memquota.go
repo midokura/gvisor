@@ -692,12 +692,12 @@ func (a *memAccount) clearGmemCtlFD(fd int32) {
 // since it is a blocking host call.
 func (a *memAccount) refreshGmem() {
 	a.mu.Lock()
-	fd, group, limit := a.gmemCtlFD, a.gmemGroup, a.managedLimit
+	fd, group, limit, floor := a.gmemCtlFD, a.gmemGroup, a.managedLimit, a.managedFloor
 	a.mu.Unlock()
 	if fd < 0 {
 		return
 	}
-	params, err := setGmemLimit(fd, group, limit)
+	params, err := setGmemLimit(fd, group, limit, floor)
 	if err != nil {
 		return
 	}
