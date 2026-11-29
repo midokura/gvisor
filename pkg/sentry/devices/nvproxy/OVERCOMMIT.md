@@ -124,17 +124,31 @@ diverge.
    compute (GVM §6.5): three states (unlimited/memory-limited/preempted) with the
    floor as the hinge, demand-driven preemption, joint memory+compute directives.
    6 tests. See "Memory↔compute coordination" below [5].
-4. Wire: `MemReport`/`Demand` up and `Evict`/`SwapIn`/compute-detach down on
-   `gpusched/wire.go` + `computegate.go`; stand the controller up in
-   `runsc/cmd/gpuscheduler.go`, applying its compute directives to
-   `gpusched.Scheduler` + the compute gate's existing preempt/unschedule [5].
-5. **Kernel (Option B) — `open-gpu-kernel-modules/kernel-open/nvidia-uvm`:**
-   per-`uvm_va_space` page accounting + container-scoped eviction via the dual
-   CLOCK lists in `uvm_pmm_gpu.c` (`pick_root_chunk_to_evict`), async
-   bidirectional swap off the fault path, transparent 2 MB huge pages, and the
-   `usermemfd` FREE/ALLOC fd — exposed through a control interface nvproxy drives.
-   nvproxy gains the `UVM_MIGRATE` trigger + `managedSwapped` counter + the
-   `admitOnLocked` overcommit flip (exclude managed from `gpuLimit`) [2,3,4].
+4. **[done]** Control-plane wire (`3c49c290e`, `82bccb0ce`, `25312244b`):
+   `Hello` contract / `Report` state / `Assignment` directive on
+   `gpusched/wire.go`; the controller stood up in `server.go` + `gpuscheduler.go`
+   (`SetDeviceMemory` from `nvidia-smi`); the sandbox side in `computegate.go`
+   (sends contract + `managedState`, applies the directive; detach via the zeroed
+   window). Full gpusched suite + new coordination tests pass [5].
+5. **Kernel (Option B) — ALREADY ~70% BUILT in the `gpuslicing` tree** as `gmem`
+   (see "Kernel state" below). PRESENT: per-`uvm_va_space` + per-group tenant
+   accounting (`gmem_resident_bytes`/`gmem_limit_bytes`, `gmem_group`),
+   container-scoped eviction (`get_over_budget_allocated_chunk`), an async evictor
+   kthread (`gmem_evictor_thread`, 4 ms), and the control ioctl
+   `UVM_SET_GMEM_LIMIT` (set cap per va_space/group, read back resident + evicted
+   bytes). ABSENT: the **protected floor** (gmem.limit.low), per-tenant
+   **LRU/dual-CLOCK** victim order, **2 MB huge pages**, and the **usermemfd**
+   FREE/ALLOC fd.
+5a. **nvproxy enactment via `UVM_SET_GMEM_LIMIT`** (this replaces the earlier
+    nvproxy-does-`UVM_MIGRATE` sketch): the broker's managed cap / `Evict` is
+    enacted by nvproxy issuing the ioctl to set the tenant's `gmem_limit`; the
+    kernel's evictor then drains it. The ioctl's read-back `residentBytes` /
+    `evictedBytes` feed `managedState` (resident / `managedSwapped`). Add the
+    ioctl to nvproxy's UVM abi + a per-sandbox group id.
+5b. **Kernel floor** — add `gmem_floor_bytes` to the va_space/group + a `floor`
+    field to `UVM_SET_GMEM_LIMIT`, and make the global-pressure evictor protect a
+    tenant at/below its floor (go below floor only as a last resort). This is the
+    piece our `gcgroup` floor + detach-below-floor coupling depends on.
 6. vLLM reference FREE/ALLOC handler; benchmark recompute vs. offload on the real
    context-length mix (proposal open question) [4].
 7. Controller side (midori repo): pinned/managed caps + floor + tier on the
