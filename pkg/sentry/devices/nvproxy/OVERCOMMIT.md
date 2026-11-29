@@ -116,11 +116,13 @@ diverge.
 
 ## Remaining work (ordered; proposal build-items in brackets)
 
-1. **[done, this commit]** managed cap + floor accounting + `managedState` [1,2].
-2. `MemReport` + `Evict` on `gpusched/wire.go` + `computegate.go` follow loop [5].
-3. Broker: wire `residency.Manager` into `runsc/cmd/gpuscheduler.go`; global
-   admission `Σ pinned + Σ floor ≤ physical`; the 4-step order over `MemReport`s
-   [5].
+1. **[done]** managed cap + floor accounting + `managedState` (nvproxy) [1,2].
+2. **[done]** Broker policy: `memsched.Manager` (`pkg/gpusched/memsched`) —
+   global admission `Σ pinned + Σ floor ≤ physical` + the 4-step order over
+   reported state, `Plan()` → evict directives. 8 tests, pure Go [5].
+3. `MemReport` + `Evict` on `gpusched/wire.go` + `computegate.go` follow loop,
+   feeding `memsched` and sending its `Plan()` back to sandboxes; stand it up in
+   `runsc/cmd/gpuscheduler.go` (per `residency/INTEGRATION.md`) [5].
 4. Eviction enactment in nvproxy: `UVM_MIGRATE` path + `managedSwapped` counter +
    the `admitOnLocked` overcommit flip (exclude managed from `gpuLimit`) [2,3].
 5. `MemNotifyFD` + `FREE`/`ALLOC` + vLLM reference handler [4].
