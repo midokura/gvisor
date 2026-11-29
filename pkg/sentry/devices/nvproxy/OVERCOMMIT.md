@@ -116,20 +116,43 @@ diverge.
 
 ## Remaining work (ordered; proposal build-items in brackets)
 
-1. **[done]** managed cap + floor accounting + `managedState` (nvproxy) [1,2].
-2. **[done]** Broker policy: `memsched.Manager` (`pkg/gpusched/memsched`) —
-   global admission `Σ pinned + Σ floor ≤ physical` + the 4-step order over
-   reported state, `Plan()` → evict directives. 8 tests, pure Go [5].
-3. `MemReport` + `Evict` on `gpusched/wire.go` + `computegate.go` follow loop,
-   feeding `memsched` and sending its `Plan()` back to sandboxes; stand it up in
-   `runsc/cmd/gpuscheduler.go` (per `residency/INTEGRATION.md`) [5].
-4. Eviction enactment in nvproxy: `UVM_MIGRATE` path + `managedSwapped` counter +
-   the `admitOnLocked` overcommit flip (exclude managed from `gpuLimit`) [2,3].
-5. `MemNotifyFD` + `FREE`/`ALLOC` + vLLM reference handler [4].
-6. Async migrate + 2 MB huge-page / prefetch tuning; benchmark recompute vs.
-   offload on the real context-length mix (proposal open question) [3].
-7. Controller side (midori repo): expose pinned/managed caps + floor on the
-   Tenant spec + quota webhook; surface resident/swapped in observability [5,6].
+1. **[done]** nvproxy managed cap + floor accounting + `managedState` [1,2].
+2. **[done]** Broker memory policy `pkg/gpusched/memsched` — global admission
+   `Σ pinned + Σ floor ≤ physical` + the 4-step eviction order, report-driven
+   `Plan()`. 8 tests, pure Go [5].
+3. **[done]** Unified controller `pkg/gpusched/gcgroup` — coordinates memory and
+   compute (GVM §6.5): three states (unlimited/memory-limited/preempted) with the
+   floor as the hinge, demand-driven preemption, joint memory+compute directives.
+   6 tests. See "Memory↔compute coordination" below [5].
+4. Wire: `MemReport`/`Demand` up and `Evict`/`SwapIn`/compute-detach down on
+   `gpusched/wire.go` + `computegate.go`; stand the controller up in
+   `runsc/cmd/gpuscheduler.go`, applying its compute directives to
+   `gpusched.Scheduler` + the compute gate's existing preempt/unschedule [5].
+5. **Kernel (Option B) — `open-gpu-kernel-modules/kernel-open/nvidia-uvm`:**
+   per-`uvm_va_space` page accounting + container-scoped eviction via the dual
+   CLOCK lists in `uvm_pmm_gpu.c` (`pick_root_chunk_to_evict`), async
+   bidirectional swap off the fault path, transparent 2 MB huge pages, and the
+   `usermemfd` FREE/ALLOC fd — exposed through a control interface nvproxy drives.
+   nvproxy gains the `UVM_MIGRATE` trigger + `managedSwapped` counter + the
+   `admitOnLocked` overcommit flip (exclude managed from `gpuLimit`) [2,3,4].
+6. vLLM reference FREE/ALLOC handler; benchmark recompute vs. offload on the real
+   context-length mix (proposal open question) [4].
+7. Controller side (midori repo): pinned/managed caps + floor + tier on the
+   Tenant spec + quota webhook; resident/swapped/state in observability [5,6].
+
+## Memory↔compute coordination (GVM §6.5)
+
+An unresolved GPU page fault blocks the device from switching process contexts,
+so a swapping sandbox stalls every other sandbox even under fair time-slicing —
+memory and compute cannot be scheduled independently. `gcgroup` couples them:
+evicting a sandbox's cold cache above its floor leaves its compute alone
+(**memory-limited** — it can still run); taking its *working set* — because it
+was swapped out, or preempted to feed a higher-tier sandbox's unmet demand —
+**detaches** its compute (`DetachTSG`, weight 0) until its memory is swapped back
+above the floor (**preempted** → **unlimited**). The fork already has the compute
+half (`computegate` preempt/unschedule = GVM's `SetTimeslice`/`DetachTSG`), so
+gcgroup's compute directive drives existing machinery; the broker applies the
+memory half to `memsched` and the UVM control interface.
 
 ## Tests
 

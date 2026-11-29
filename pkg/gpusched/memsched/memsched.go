@@ -154,6 +154,11 @@ func (m *Manager) DeviceResident() uint64 {
 	return m.deviceResidentLocked()
 }
 
+// Physical returns the GPU's physical memory in bytes.
+func (m *Manager) Physical() uint64 {
+	return m.physical
+}
+
 // Preconditions: m.mu must be locked.
 func (m *Manager) deviceResidentLocked() uint64 {
 	var r uint64
