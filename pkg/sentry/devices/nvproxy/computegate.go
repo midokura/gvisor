@@ -682,7 +682,7 @@ func (g *computeGate) noteSubmission() {
 // last one is sent back. Nothing on the submission path waits for any of it, so
 // a scheduler that stops responding leaves the sandbox with the window it last
 // had rather than stalling it.
-func (g *computeGate) follow(schedFD int, id string, weight uint64, percent uint64) {
+func (g *computeGate) follow(schedFD int, id string, weight uint64, percent uint64, acct *memAccount) {
 	// The Sentry may read and write an open connection, but not create one, so
 	// this wraps the donated descriptor rather than dialling.
 	f := os.NewFile(uintptr(schedFD), "gpu-scheduler")
@@ -707,6 +707,11 @@ func (g *computeGate) follow(schedFD int, id string, weight uint64, percent uint
 		// where it is process 1, while the GPU driver reports the number it
 		// has on the host. runsc announces that separately.
 		hello := gpusched.Hello{ID: id, Weight: weight, MaxFraction: maxFraction}
+		if acct != nil {
+			// The memory contract places the sandbox under the scheduler's memory
+			// controller alongside its compute share.
+			hello.PinnedCap, hello.ManagedCap, hello.ManagedFloor = acct.contract()
+		}
 		if err := conn.SendHello(hello); err != nil {
 			log.Warningf("nvproxy: announcing to the GPU scheduler: %v", err)
 			return
@@ -717,8 +722,20 @@ func (g *computeGate) follow(schedFD int, id string, weight uint64, percent uint
 				log.Warningf("nvproxy: GPU scheduler connection lost, keeping the last window: %v", err)
 				return
 			}
+			// The window (which the scheduler zeroes when this sandbox is detached
+			// because its working set is not resident) is applied by the gate as
+			// usual. The memory part of the directive -- reclaiming managed pages
+			// and swapping them back -- is enacted by the UVM control path, which
+			// is the kernel-side work; until that lands the directive is logged.
 			g.setGrant(a.Grant())
-			if err := conn.SendReport(gpusched.Report{Submissions: g.submissions.Swap(0)}); err != nil {
+			if a.EvictBytes > 0 || a.SwapIn || a.Detach {
+				log.Debugf("nvproxy: GPU memory directive for %q: evict=%d swap_in=%v detach=%v", id, a.EvictBytes, a.SwapIn, a.Detach)
+			}
+			rep := gpusched.Report{Submissions: g.submissions.Swap(0)}
+			if acct != nil {
+				rep.Pinned, rep.ManagedResident, rep.ManagedSwapped, rep.Demand = acct.report()
+			}
+			if err := conn.SendReport(rep); err != nil {
 				log.Warningf("nvproxy: reporting to the GPU scheduler: %v", err)
 				return
 			}

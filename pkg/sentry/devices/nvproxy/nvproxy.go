@@ -166,7 +166,7 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 	nvp.computeGate.init(opts.ComputePercent, scheduled, opts.Preempt, opts.Unschedule)
 	if scheduled {
 		log.Infof("nvproxy: GPU share for %q decided by the scheduler, weight %d", opts.ContainerID, opts.SchedulerWeight)
-		nvp.computeGate.follow(opts.SchedulerFD, opts.ContainerID, opts.SchedulerWeight, opts.ComputePercent)
+		nvp.computeGate.follow(opts.SchedulerFD, opts.ContainerID, opts.SchedulerWeight, opts.ComputePercent, &nvp.memAcct)
 	}
 	if nvp.computeGate.enabled() {
 		log.Infof("nvproxy: GPU compute limited to %d%% of wall-clock time", opts.ComputePercent)

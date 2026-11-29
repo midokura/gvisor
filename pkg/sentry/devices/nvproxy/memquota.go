@@ -324,6 +324,15 @@ type memAccount struct {
 	// Register().
 	managedFloor uint64
 
+	// managedSwapped is managed memory this sandbox currently has paged to the
+	// host, and demand is bytes it is blocked trying to allocate. Both are
+	// reported to the scheduler: managedSwapped so it knows a working set is not
+	// resident (and must be swapped back before compute resumes), demand so it
+	// can preempt a neighbour to make room. They are updated by the eviction/
+	// migration and admission-denial paths (see OVERCOMMIT.md); zero until wired.
+	managedSwapped uint64
+	demand         uint64
+
 	// devVRAM is the device memory charged on each GPU, and unattributedVRAM
 	// the device memory whose GPU is unknown. Both are maintained only while
 	// gpuDevLimit is set; without it every charge is unattributed.
@@ -607,6 +616,24 @@ func (a *memAccount) managedState() (reserved, limit, floor uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.uvmVA, a.managedLimit, a.managedFloor
+}
+
+// contract returns the sandbox's memory contract for the scheduler: its pinned
+// (per-device VRAM) cap, its managed cap, and its protected managed floor. It is
+// sent once, in the sandbox's Hello.
+func (a *memAccount) contract() (pinnedCap, managedCap, managedFloor uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.gpuDevLimit, a.managedLimit, a.managedFloor
+}
+
+// report returns the sandbox's current memory usage for the scheduler: pinned
+// (VRAM) and managed (UVM) bytes resident on the GPU, managed bytes paged to the
+// host, and bytes it is blocked trying to allocate. It is sent each period.
+func (a *memAccount) report() (pinned, managedResident, managedSwapped, demand uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vram, a.uvmVA, a.managedSwapped, a.demand
 }
 
 // fbInfoUnitBytes is the unit, in bytes, of the memory sizes reported by
