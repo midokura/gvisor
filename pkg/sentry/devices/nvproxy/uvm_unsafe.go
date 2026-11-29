@@ -37,6 +37,27 @@ func uvmIoctlInvoke[Params any, PtrParams hasStatusPtr[Params]](ui *uvmIoctlStat
 	return n, nil
 }
 
+// setGmemLimit originates the kernel's gmem control ioctl (UVM_SET_GMEM_LIMIT)
+// on a host UVM fd: it enrolls that fd's va_space into the given group and sets
+// the group's (or, with group 0, the va_space's) device-resident managed-memory
+// cap. A limit of 0 is uncapped (still grouped). It returns the params the
+// kernel filled in (ResidentBytes/EvictedBytes) so the caller can read current
+// usage back.
+//
+// Unlike uvmIoctlInvoke this is nvproxy originating a call rather than forwarding
+// the application's, so there is no uvmIoctlState. It is best-effort: a kernel
+// without gmem support fails the ioctl, and the error is returned for the caller
+// to log and ignore.
+func setGmemLimit(hostFD int32, group, limit uint64) (nvgpu.UVM_SET_GMEM_LIMIT_PARAMS, error) {
+	params := nvgpu.UVM_SET_GMEM_LIMIT_PARAMS{Group: group, Limit: limit}
+	_, _, errno := unix.RawSyscall(unix.SYS_IOCTL, uintptr(hostFD), uintptr(nvgpu.UVM_SET_GMEM_LIMIT), uintptr(unsafe.Pointer(&params)))
+	runtime.KeepAlive(&params)
+	if errno != 0 {
+		return params, errno
+	}
+	return params, nil
+}
+
 // BufferReadAt implements memmap.File.BufferReadAt.
 func (mf *uvmFDMemmapFile) BufferReadAt(off uint64, dst []byte) (uint64, error) {
 	// kernel-open/nvidia-uvm/uvm.c:uvm_fops.{read,read_iter,splice_read} ==

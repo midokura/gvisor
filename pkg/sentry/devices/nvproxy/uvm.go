@@ -64,6 +64,14 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	}
 	fd.memmapFile.SetFD(int(fd.hostFD))
 	fd.memmapFile.RequireAddrEqualsFileOffset()
+	// Enroll this va_space in the sandbox's gmem group and set its managed-memory
+	// cap, so the host kernel accounts and evicts the sandbox's managed (UVM)
+	// memory container-scoped (GVM gmem). Best-effort: a kernel without gmem
+	// support fails the ioctl, which is expected and ignored.
+	_, managedCap, _ := dev.nvp.memAcct.contract()
+	if _, err := setGmemLimit(fd.hostFD, dev.nvp.gmemGroup, managedCap); err != nil {
+		log.Debugf("nvproxy: gmem not set on uvm fd (kernel may lack gmem support): %v", err)
+	}
 	return &fd.vfsfd, nil
 }
 
