@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/gpusched/gcgroup"
+	"gvisor.dev/gvisor/pkg/gpusched/memsched"
 	"gvisor.dev/gvisor/pkg/log"
 )
 
@@ -42,6 +44,16 @@ type Server struct {
 	// scheds divides one device each, and is grown as devices are used. A
 	// device with no sandboxes on it is dropped rather than scheduled empty.
 	scheds map[DeviceID]*Scheduler
+
+	// controllers coordinate memory and compute per device (gcgroup). One is
+	// created alongside a device's scheduler when a sandbox carrying a memory
+	// contract joins a device whose physical memory is known (devMem). A device
+	// without one is scheduled for compute only, exactly as before.
+	controllers map[DeviceID]*gcgroup.Controller
+
+	// devMem is each device's physical GPU memory in bytes, set by the caller
+	// from GPU enumeration. A device absent here is not memory-scheduled.
+	devMem map[DeviceID]uint64
 
 	conns map[ID]*serverConn
 
@@ -128,6 +140,26 @@ func (s *Server) SetEnforcer(e Enforcer) {
 	}
 }
 
+// SetDeviceMemory tells the scheduler a device's physical GPU memory in bytes,
+// which the memory controller needs to admit sandboxes and plan eviction.
+// Setting it to zero disables memory scheduling for that device. The caller
+// provides it from GPU enumeration.
+func (s *Server) SetDeviceMemory(d DeviceID, bytes uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bytes == 0 {
+		delete(s.devMem, d)
+		return
+	}
+	s.devMem[d] = bytes
+}
+
+// hasMemContract reports whether the sandbox carries a memory contract, and so
+// should be placed under the memory controller.
+func (sc *serverConn) hasMemContract() bool {
+	return sc.pinnedCap != 0 || sc.managedCap != 0 || sc.managedFloor != 0
+}
+
 // serverConn is one connected sandbox.
 type serverConn struct {
 	id   ID
@@ -138,6 +170,13 @@ type serverConn struct {
 	weight      uint64
 	maxFraction float64
 
+	// The sandbox's memory contract from Hello (immutable after connect), for
+	// the memory controller. All zero means it is not memory-scheduled.
+	pinnedCap    uint64
+	managedCap   uint64
+	managedFloor uint64
+	tier         int
+
 	// devices are the devices this sandbox is currently registered with. It
 	// starts empty and is reconciled against what runsc announced.
 	devices []DeviceID
@@ -145,6 +184,13 @@ type serverConn struct {
 	// submissions counts what the sandbox has reported since the last period.
 	// It is written by the connection's reader and read by the scheduling tick.
 	submissions atomic.Uint64
+
+	// Reported memory state, written by the connection's reader each period and
+	// read by the scheduling tick. Bytes.
+	mPinned          atomic.Uint64
+	mManagedResident atomic.Uint64
+	mManagedSwapped  atomic.Uint64
+	mDemand          atomic.Uint64
 
 	// lastAllowance is the window this sandbox was most recently given on each
 	// device, used to turn "it submitted something" into an amount of time
@@ -181,12 +227,14 @@ func NewServer(period time.Duration) *Server {
 		period = DefaultPeriod
 	}
 	return &Server{
-		period:     period,
-		scheds:     make(map[DeviceID]*Scheduler),
-		conns:      make(map[ID]*serverConn),
-		prevGrants: make(map[DeviceID]map[ID]Grant),
-		pids:       make(map[ID]int),
-		devNames:   make(map[ID][]string),
+		period:      period,
+		scheds:      make(map[DeviceID]*Scheduler),
+		controllers: make(map[DeviceID]*gcgroup.Controller),
+		devMem:      make(map[DeviceID]uint64),
+		conns:       make(map[ID]*serverConn),
+		prevGrants:  make(map[DeviceID]map[ID]Grant),
+		pids:        make(map[ID]int),
+		devNames:    make(map[ID][]string),
 	}
 }
 
@@ -236,6 +284,10 @@ func (s *Server) handle(nc net.Conn) {
 		conn:          conn,
 		weight:        hello.Weight,
 		maxFraction:   hello.MaxFraction,
+		pinnedCap:     hello.PinnedCap,
+		managedCap:    hello.ManagedCap,
+		managedFloor:  hello.ManagedFloor,
+		tier:          hello.Tier,
 		lastAllowance: make(map[DeviceID]time.Duration),
 		pid:           hello.PID,
 	}
@@ -276,6 +328,10 @@ func (s *Server) handle(nc net.Conn) {
 			return
 		}
 		sc.submissions.Add(r.Submissions)
+		sc.mPinned.Store(r.Pinned)
+		sc.mManagedResident.Store(r.ManagedResident)
+		sc.mManagedSwapped.Store(r.ManagedSwapped)
+		sc.mDemand.Store(r.Demand)
 	}
 }
 
@@ -306,6 +362,23 @@ func (s *Server) registerLocked(sc *serverConn, devices []DeviceID) {
 			s.scheds[d] = sched
 		}
 		sched.Add(sc.id, sc.weight, sc.maxFraction)
+		if mem := s.devMem[d]; mem > 0 && sc.hasMemContract() {
+			ctrl, ok := s.controllers[d]
+			if !ok {
+				ctrl = gcgroup.New(mem)
+				s.controllers[d] = ctrl
+			}
+			if err := ctrl.Admit(&gcgroup.Group{
+				ID:           string(sc.id),
+				PinnedCap:    sc.pinnedCap,
+				ManagedCap:   sc.managedCap,
+				ManagedFloor: sc.managedFloor,
+				Tier:         memsched.Tier(sc.tier),
+				Weight:       sc.weight,
+			}); err != nil {
+				log.Warningf("gpusched: sandbox %q not memory-admitted on GPU %v: %v", sc.id, d, err)
+			}
+		}
 		if _, ok := sc.lastAllowance[d]; !ok {
 			// A device just joined counts as fully used until measured, so that
 			// the sandbox is not taken for idle before it has reported once.
@@ -328,6 +401,12 @@ func (s *Server) deregisterLocked(sc *serverConn) {
 			continue
 		}
 		sched.Remove(sc.id)
+		if ctrl, ok := s.controllers[d]; ok {
+			ctrl.Remove(string(sc.id))
+			if len(ctrl.Groups()) == 0 {
+				delete(s.controllers, d)
+			}
+		}
 		if sched.Len() == 0 {
 			delete(s.scheds, d)
 			delete(s.prevGrants, d)
@@ -548,6 +627,34 @@ func (s *Server) Tick() {
 		}
 	}
 
+	// Memory coordination (gcgroup): feed each device's controller the memory
+	// each sandbox reported, plan the joint memory+compute directives, and record
+	// each sandbox's directive to carry in its assignment below. A sandbox on
+	// several memory-scheduled GPUs takes the most restrictive of its directives
+	// (detach if any, the largest eviction). The compute windows above are not
+	// disturbed; a detached sandbox simply has its window zeroed at send time.
+	memDir := make(map[ID]Assignment)
+	for d, ctrl := range s.controllers {
+		for id, sc := range s.conns {
+			if !slices.Contains(sc.devices, d) {
+				continue
+			}
+			ctrl.ReportMemory(string(id), sc.mPinned.Load(), sc.mManagedResident.Load(), sc.mManagedSwapped.Load())
+			ctrl.ReportDemand(string(id), sc.mDemand.Load())
+		}
+		for _, dir := range ctrl.Plan() {
+			a := memDir[ID(dir.ID)]
+			if dir.EvictBytes > a.EvictBytes {
+				a.EvictBytes = dir.EvictBytes
+			}
+			a.SwapIn = a.SwapIn || dir.SwapIn
+			if dir.Compute == gcgroup.ComputeDetached {
+				a.Detach = true
+			}
+			memDir[ID(dir.ID)] = a
+		}
+	}
+
 	// Choose the one window each sandbox will be held to, and record it as what
 	// its next report is judged against.
 	windows := make(map[ID]Grant, len(s.conns))
@@ -620,7 +727,18 @@ func (s *Server) Tick() {
 		if !ok {
 			continue
 		}
-		if err := sc.conn.SendAssignment(AssignmentOf(g)); err != nil {
+		a := AssignmentOf(g)
+		if m, ok := memDir[id]; ok {
+			a.EvictBytes = m.EvictBytes
+			a.SwapIn = m.SwapIn
+			if m.Detach {
+				// Its working set is not resident: take its compute too, until
+				// swap-in restores it (GVM §6.5). The gate holds it to no window.
+				a.Detach = true
+				a.AllowanceNS = 0
+			}
+		}
+		if err := sc.conn.SendAssignment(a); err != nil {
 			sc.conn.Close()
 		}
 	}

@@ -233,8 +233,9 @@ func (c *Controller) Plan() []Directive {
 		case preempt[g.ID]:
 			g.state = Preempted
 			d.EvictBytes = g.ManagedResident // swap its whole working set out
-		case g.ManagedFloor > 0 && g.ManagedResident < g.ManagedFloor:
-			// Working set not resident (swapped out, or still swapping back).
+		case g.ManagedFloor > 0 && g.ManagedResident < g.ManagedFloor && g.ManagedSwapped > 0:
+			// Working set was swapped out (pages on the host) — not merely a
+			// sandbox that has not yet allocated up to its floor, which runs fine.
 			g.state = Preempted
 		case evict[g.ID] > 0:
 			g.state = MemoryLimited

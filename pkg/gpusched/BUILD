@@ -18,7 +18,11 @@ go_library(
         "wire.go",
     ],
     visibility = ["//:sandbox"],
-    deps = ["//pkg/log"],
+    deps = [
+        "//pkg/gpusched/gcgroup",
+        "//pkg/gpusched/memsched",
+        "//pkg/log",
+    ],
 )
 
 go_test(

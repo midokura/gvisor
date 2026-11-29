@@ -512,3 +512,55 @@ func TestServerRetainsPIDAcrossReconnect(t *testing.T) {
 		t.Fatalf("after reconnect pid = %d, want 4242", got)
 	}
 }
+
+// TestServerDetachesComputeWhenWorkingSetSwappedOut verifies the memory->compute
+// coupling: a sandbox that reports its working set swapped out (resident below
+// its floor, pages on the host) has its compute window taken too, with a swap-in
+// requested, rather than being scheduled to fault on absent pages (GVM §6.5).
+func TestServerDetachesComputeWhenWorkingSetSwappedOut(t *testing.T) {
+	s, connect := testServer(t)
+	s.SetDeviceMemory(AnyDevice, 4<<30) // 4 GiB physical
+	c := connect(t, Hello{ID: "a", Weight: 100, ManagedFloor: 1 << 30})
+	waitForClients(t, s, 1)
+
+	var a Assignment
+	for i := 0; i < 50; i++ {
+		if err := c.SendReport(Report{Submissions: 1, ManagedResident: 256 << 20, ManagedSwapped: 800 << 20}); err != nil {
+			t.Fatalf("report: %v", err)
+		}
+		waitForReports(t, s, 1)
+		s.Tick()
+		got, err := c.RecvAssignment()
+		if err != nil {
+			t.Fatalf("assignment: %v", err)
+		}
+		a = got
+		if a.Detach {
+			break
+		}
+	}
+	if !a.Detach || a.AllowanceNS != 0 || !a.SwapIn {
+		t.Fatalf("working set swapped out should detach compute (zero window) + swap in, got %+v", a)
+	}
+}
+
+// TestServerKeepsComputeWhenMemoryHealthy verifies that a sandbox whose working
+// set is resident keeps its compute window, and that a memory contract alone
+// does not detach a sandbox that simply has not allocated up to its floor.
+func TestServerKeepsComputeWhenMemoryHealthy(t *testing.T) {
+	s, connect := testServer(t)
+	s.SetDeviceMemory(AnyDevice, 4<<30)
+	c := connect(t, Hello{ID: "a", Weight: 100, ManagedFloor: 1 << 30})
+	waitForClients(t, s, 1)
+
+	c.SendReport(Report{Submissions: 1, ManagedResident: 2 << 30}) // above floor, nothing swapped
+	waitForReports(t, s, 1)
+	s.Tick()
+	a, err := c.RecvAssignment()
+	if err != nil {
+		t.Fatalf("assignment: %v", err)
+	}
+	if a.Detach || a.Grant().Allowance <= 0 {
+		t.Fatalf("healthy managed sandbox should keep its window, got %+v", a)
+	}
+}

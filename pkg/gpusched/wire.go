@@ -66,6 +66,18 @@ type Hello struct {
 	// and closes it again immediately. Such a connection is not a client and
 	// receives no windows.
 	AnnounceOnly bool `json:"announce_only,omitempty"`
+
+	// The sandbox's memory contract, for the memory scheduler (gcgroup). Set by
+	// runsc from the sandbox's configuration, like Weight. PinnedCap is the hard
+	// ceiling on pinned (device) memory; ManagedCap the ceiling on managed (CUDA
+	// unified) memory, which may overcommit; ManagedFloor the managed working set
+	// protected from eviction by neighbours; Tier the service class (0=best
+	// effort, 1=standard, 2=reserved). All zero leaves the sandbox out of memory
+	// scheduling.
+	PinnedCap    uint64 `json:"pinned_cap,omitempty"`
+	ManagedCap   uint64 `json:"managed_cap,omitempty"`
+	ManagedFloor uint64 `json:"managed_floor,omitempty"`
+	Tier         int    `json:"tier,omitempty"`
 }
 
 // AllDevices is the device name meaning every GPU on the host, which is what a
@@ -79,6 +91,16 @@ type Report struct {
 	// work since its last report. Zero means it did not use the GPU, and its
 	// share can go to a sandbox that will.
 	Submissions uint64 `json:"submissions"`
+
+	// The sandbox's memory state, for the memory scheduler (gcgroup). Pinned and
+	// ManagedResident are bytes resident on the GPU; ManagedSwapped is managed
+	// bytes paged to the host; Demand is bytes the sandbox is currently blocked
+	// trying to allocate (which justifies preempting a neighbour). All zero from
+	// a sandbox that is not reporting memory.
+	Pinned          uint64 `json:"pinned,omitempty"`
+	ManagedResident uint64 `json:"managed_resident,omitempty"`
+	ManagedSwapped  uint64 `json:"managed_swapped,omitempty"`
+	Demand          uint64 `json:"demand,omitempty"`
 }
 
 // Assignment is what the scheduler sends a sandbox in return: the window during
@@ -87,6 +109,16 @@ type Assignment struct {
 	PeriodNS    int64 `json:"period_ns"`
 	AllowanceNS int64 `json:"allowance_ns"`
 	PhaseNS     int64 `json:"phase_ns"`
+
+	// The memory directive from the memory scheduler (gcgroup). EvictBytes asks
+	// the sandbox to reclaim that many managed bytes (ask the app via the
+	// notification fd first, then migrate); SwapIn to bring swapped pages back;
+	// Detach that its working set is not resident, so its window is zero and it
+	// should take its work off the GPU until swap-in completes. All zero/false is
+	// an ordinary compute-only assignment.
+	EvictBytes uint64 `json:"evict_bytes,omitempty"`
+	SwapIn     bool   `json:"swap_in,omitempty"`
+	Detach     bool   `json:"detach,omitempty"`
 }
 
 // AssignmentOf returns the wire form of a grant.
