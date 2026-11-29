@@ -823,6 +823,24 @@ func TestLimitDenialWarnsOnce(t *testing.T) {
 	// path exercises the warn-once throttle.)
 }
 
+// TestGmemGroupID tests that the gmem group id is unique per container, stable
+// for a given container, and never the kernel-reserved 0 -- so sandboxes are not
+// merged into one gmem group, as os.Getpid() did (every sentry is pid 1 in its
+// own pid namespace, so all collided on group 1).
+func TestGmemGroupID(t *testing.T) {
+	a := gmemGroupID("container-a")
+	b := gmemGroupID("container-b")
+	if a == b {
+		t.Errorf("distinct containers got the same group id %d", a)
+	}
+	if a != gmemGroupID("container-a") {
+		t.Errorf("same container got different group ids: %d vs %d", a, gmemGroupID("container-a"))
+	}
+	if a == 0 || b == 0 || gmemGroupID("") == 0 {
+		t.Errorf("group id was the kernel-reserved 0; a=%d b=%d empty=%d", a, b, gmemGroupID(""))
+	}
+}
+
 // TestMaxTimesliceUnsetIsUnrestricted tests that a sandbox with no timeslice
 // limit configured is not subject to one, so that enabling the limit is opt-in
 // and existing sandboxes are unaffected.

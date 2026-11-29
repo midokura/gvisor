@@ -26,7 +26,6 @@ package nvproxy
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -129,6 +128,30 @@ type Options struct {
 // Register registers all devices implemented by this package, and specified by
 // opts, in vfsObj. If it succeeds, it returns information about registered
 // devices; the returned DeviceInfo must not be mutated.
+// gmemGroupID derives a sandbox's host gmem group id from its container id: a
+// single id shared by all of the sandbox's UVM va_spaces and distinct from every
+// other sandbox's, so the host kernel accounts and evicts each tenant's managed
+// memory in isolation. It is the FNV-1a 64-bit hash of the container id, forced
+// away from 0 (the kernel reserves group 0 to mean "this va_space alone"). An
+// empty container id hashes to a fixed non-zero constant; such sandboxes share a
+// group, which is acceptable since that is not the multi-tenant case this
+// isolates.
+func gmemGroupID(containerID string) uint64 {
+	const (
+		fnvOffset64 = 14695981039346656037
+		fnvPrime64  = 1099511628211
+	)
+	h := uint64(fnvOffset64)
+	for i := 0; i < len(containerID); i++ {
+		h ^= uint64(containerID[i])
+		h *= fnvPrime64
+	}
+	if h == 0 {
+		h = fnvOffset64
+	}
+	return h
+}
+
 func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error) {
 	// The kernel driver's interface is unstable, so only allow versions of the
 	// driver that are known to be supported.
@@ -159,10 +182,15 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 	nvp.memAcct.gpuDevLimit = opts.GPUMemoryLimitPerDevice
 	nvp.memAcct.managedLimit = opts.ManagedMemoryLimit
 	nvp.memAcct.managedFloor = opts.ManagedMemoryFloor
-	// The sandbox's gmem (GVM container) id on the host is the sentry's host pid,
-	// unique per sandbox, pooling all its UVM va_spaces for managed accounting
-	// and container-scoped eviction. The control fd is set when a UVM device opens.
-	nvp.memAcct.gmemGroup = uint64(os.Getpid())
+	// The sandbox's gmem (GVM container) group id pools all its UVM va_spaces for
+	// managed accounting and container-scoped eviction, and must be unique per
+	// sandbox. It must NOT be os.Getpid(): the sentry runs as pid 1 in its own pid
+	// namespace, so every sandbox would collide on group 1 -- merging all tenants
+	// into one gmem group, giving one shared resident total, a last-writer-wins
+	// cap (a neighbour refreshing with limit=0 clears it), and cross-tenant
+	// eviction. Derive it from the container id, unique per sandbox. The control fd
+	// is set when a UVM device opens.
+	nvp.memAcct.gmemGroup = gmemGroupID(opts.ContainerID)
 	nvp.memAcct.gmemCtlFD = -1
 	nvp.maxTimesliceUs = opts.MaxTimesliceUs
 	nvp.setTimesliceUs = opts.SetTimesliceUs
