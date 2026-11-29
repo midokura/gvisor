@@ -436,12 +436,16 @@ func (a *memAccount) admitOnLocked(kind memKind, size uint64, dev devKey) bool {
 	// Written so that a size chosen by the application cannot overflow the
 	// comparison and be wrongly admitted.
 	//
-	// Managed memory (CUDA unified memory) may be capped on its own, separately
-	// from pinned device memory. Until the scheduler can drive page-out this is
-	// only an extra ceiling, not an overcommit: managed memory still counts
-	// against gpuLimit below. Once eviction is wired (OVERCOMMIT.md), managed is
-	// excluded from the gpuLimit check and bounded by managedLimit alone, which
-	// may then exceed the device share.
+	// Managed memory (CUDA unified memory) overcommits when the host kernel's
+	// gmem is active: the kernel caps a container's device-resident managed
+	// memory by evicting its own pages to host (container-scoped), so nvproxy
+	// admits managed allocations freely and does not charge them against the
+	// pinned GPU budget. Without gmem, nvproxy's own managedLimit is the only
+	// enforcement, so it denies managed past the cap and counts it against
+	// gpuLimit (no overcommit).
+	if kind == memKindUVMVA && a.gmemActive {
+		return true
+	}
 	if kind == memKindUVMVA && a.managedLimit != 0 {
 		if size > a.managedLimit || a.uvmVA > a.managedLimit-size {
 			return false
@@ -449,6 +453,11 @@ func (a *memAccount) admitOnLocked(kind memKind, size uint64, dev devKey) bool {
 	}
 	if a.gpuLimit != 0 {
 		used := a.vram + a.uvmVA
+		if a.gmemActive {
+			// Managed memory is accounted and evicted by the kernel under gmem;
+			// only pinned memory is charged against the sandbox's GPU budget.
+			used = a.vram
+		}
 		if size > a.gpuLimit || used > a.gpuLimit-size {
 			return false
 		}
@@ -692,11 +701,18 @@ func (a *memAccount) refreshGmem() {
 	if err != nil {
 		return
 	}
+	a.markGmemActive(params.ResidentBytes, params.EvictedBytes)
+}
+
+// markGmemActive records that the kernel answered the gmem control ioctl -- so
+// it supports gmem, which turns on managed overcommit in admitOnLocked -- and
+// stores the device-resident and evicted bytes it reported.
+func (a *memAccount) markGmemActive(resident, swapped uint64) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.gmemActive = true
-	a.gmemResident = params.ResidentBytes
-	a.gmemSwapped = params.EvictedBytes
-	a.mu.Unlock()
+	a.gmemResident = resident
+	a.gmemSwapped = swapped
 }
 
 // fbInfoUnitBytes is the unit, in bytes, of the memory sizes reported by

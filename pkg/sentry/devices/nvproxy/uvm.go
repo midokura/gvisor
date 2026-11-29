@@ -70,8 +70,12 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	// support fails the ioctl, which is expected and ignored.
 	_, managedCap, _ := dev.nvp.memAcct.contract()
 	dev.nvp.memAcct.setGmemCtlFD(fd.hostFD)
-	if _, err := setGmemLimit(fd.hostFD, dev.nvp.memAcct.gmemGroup, managedCap); err != nil {
+	if params, err := setGmemLimit(fd.hostFD, dev.nvp.memAcct.gmemGroup, managedCap); err != nil {
 		log.Debugf("nvproxy: gmem not set on uvm fd (kernel may lack gmem support): %v", err)
+	} else {
+		// gmem answered: managed memory now overcommits (admitOnLocked) and the
+		// kernel evicts it container-scoped to the cap.
+		dev.nvp.memAcct.markGmemActive(params.ResidentBytes, params.EvictedBytes)
 	}
 	return &fd.vfsfd, nil
 }
