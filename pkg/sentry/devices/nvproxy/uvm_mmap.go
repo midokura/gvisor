@@ -135,3 +135,15 @@ func (mf *uvmFDMemmapFile) MapInternal(fr memmap.FileRange, at hostarch.AccessTy
 	}
 	return bs, nil
 }
+
+// RequiresContiguousHostMapping implements
+// mm.contiguousHostMapper.RequiresContiguousHostMapping. Each application
+// mapping of /dev/nvidia-uvm must be established in the host with a single
+// mmap(): the UVM driver creates one va_range per mmap(), and range-based
+// ioctls such as UVM_VALIDATE_VA_RANGE require a single va_range covering
+// exactly the queried range. Splitting the mapping into 1 GiB chunks produces
+// multiple va_ranges, so those ioctls return NV_ERR_INVALID_ADDRESS and CUDA
+// livelocks for any managed allocation crossing a 1 GiB-aligned boundary.
+func (mf *uvmFDMemmapFile) RequiresContiguousHostMapping() bool {
+	return true
+}

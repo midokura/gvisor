@@ -32,6 +32,21 @@ func (mm *MemoryManager) AddressSpace() platform.AddressSpace {
 	return mm.as
 }
 
+// contiguousHostMapper is implemented by memmap.File implementations that
+// require each application mapping to be established in the host address space
+// with a single platform.AddressSpace.MapFile() call (hence a single host
+// mmap()), rather than being split into singleMapThreshold-sized chunks.
+//
+// /dev/nvidia-uvm needs this: the UVM driver creates one va_range per mmap(),
+// and range-based ioctls such as UVM_VALIDATE_VA_RANGE require a single
+// va_range covering exactly [base, base+len). A mapping split across a 1 GiB
+// boundary becomes several va_ranges and those ioctls fail with
+// NV_ERR_INVALID_ADDRESS, livelocking cudaMallocManaged. Implementing this
+// trades the periodic ctx.Killed() check during a large map for correctness.
+type contiguousHostMapper interface {
+	RequiresContiguousHostMapping() bool
+}
+
 // mapASLocked maps addresses in ar into mm.as.
 //
 // Preconditions:
@@ -92,9 +107,16 @@ func (mm *MemoryManager) mapASLocked(ctx context.Context, pseg pmaIterator, ar h
 		if perms.Any() { // MapFile precondition
 			// If the length of the mapping exceeds singleMapThreshold, call
 			// AddressSpace.MapFile() on singleMapThreshold-aligned chunks so
-			// we can check ctx.Killed() reasonably frequently.
+			// we can check ctx.Killed() reasonably frequently -- unless the file
+			// requires a single contiguous host mapping (e.g. /dev/nvidia-uvm; see
+			// contiguousHostMapper), in which case the whole pma range is mapped in
+			// one call so the host sees one mmap()/va_range.
 			const singleMapThreshold = 1 << 30
-			if pmaMapAR.Length() <= singleMapThreshold {
+			contiguous := false
+			if cf, ok := pma.file.(contiguousHostMapper); ok {
+				contiguous = cf.RequiresContiguousHostMapping()
+			}
+			if contiguous || pmaMapAR.Length() <= singleMapThreshold {
 				if err := mm.as.MapFile(pmaMapAR.Start, pma.file, pseg.fileRangeOf(pmaMapAR), perms, platformEffect == memmap.PlatformEffectCommit); err != nil {
 					return err
 				}
