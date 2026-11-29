@@ -13,12 +13,25 @@ and they line up exactly with the proposal's two classes:
 | proposal class | nvproxy `memKind` | charged in | cap today |
 | --- | --- | --- | --- |
 | **pinned** (hard, never paged) | `memKindVRAM` | the RM alloc handlers (`frontend.go`), attributed to a GPU (`devKey`) | `gpuDevLimit` (per-GPU) + `gpuLimit` |
-| **managed** (overcommittable, paged) | `memKindUVMVA` | the UVM mmap path (`uvm_mmap.go` → `reserveUVMVA`) | `gpuLimit` only |
+| **managed** (overcommittable, paged) | `memKindUVMVA` | the UVM mmap path (`uvm_mmap.go` → `reserveUVMVA`, **tracked only**) | **kernel gmem residency cap** — never a VA-reservation cap |
 
 "Managed" is therefore **CUDA unified memory** (`cudaMallocManaged` / UVM): the
 app opts in by allocating managed, exactly as the proposal describes. Pinned is
 the default `cudaMalloc`. The seam is real and pre-existing; this work adds caps,
 a floor, eviction, and an app notification on top of it.
+
+**A managed VA reservation is not device residency.** Mapping `/dev/nvidia-uvm`
+reserves address space; unified memory is demand-paged, so the reservation commits
+no device memory and can far exceed what is ever resident. The managed cap limits
+device **residency**, which the host kernel's gmem enforces by evicting the
+container's own pages. So `admitOnLocked` admits every managed VA reservation
+(`reserveUVMVA` still charges `a.uvmVA` for *reporting* to the broker, never for
+denial), and managed memory never counts against the pinned `gpuLimit`. Refusing a
+reservation larger than the cap — the earlier behavior — was wrong and livelocked:
+CUDA retries `mmap(MAP_FIXED)+UVM_VALIDATE_VA_RANGE` forever (~5700/s, Sentry hot,
+kernel idle) rather than surfacing a clean `cudaErrorMemoryAllocation`. Without a
+gmem kernel there is no per-container managed residency cap at all (stock UVM
+behavior); overcommit isolation requires Option B (the kernel gmem).
 
 ## Architecture: who decides vs. who enacts
 

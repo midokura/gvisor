@@ -433,32 +433,32 @@ func (a *memAccount) admitOnLocked(kind memKind, size uint64, dev devKey) bool {
 	if !kind.countsAgainstGPULimit() {
 		return true
 	}
-	// Written so that a size chosen by the application cannot overflow the
-	// comparison and be wrongly admitted.
+	// Managed memory (CUDA unified memory, memKindUVMVA) is admitted freely. A
+	// mapping of /dev/nvidia-uvm reserves address space but commits no device
+	// memory: unified memory is demand-paged, so the reservation can far exceed
+	// what is ever resident. The managed cap limits device RESIDENCY, not the VA
+	// reservation, and the host kernel's gmem enforces that residency cap by
+	// evicting the container's own pages (Option B); see managedLimit, set on the
+	// kernel via UVM_SET_GMEM_LIMIT.
 	//
-	// Managed memory (CUDA unified memory) overcommits when the host kernel's
-	// gmem is active: the kernel caps a container's device-resident managed
-	// memory by evicting its own pages to host (container-scoped), so nvproxy
-	// admits managed allocations freely and does not charge them against the
-	// pinned GPU budget. Without gmem, nvproxy's own managedLimit is the only
-	// enforcement, so it denies managed past the cap and counts it against
-	// gpuLimit (no overcommit).
-	if kind == memKindUVMVA && a.gmemActive {
+	// Refusing a reservation larger than the cap here was both wrong -- a
+	// reservation is not residency -- and actively harmful: CUDA responds to the
+	// failed mmap by retrying mmap(MAP_FIXED)+UVM_VALIDATE_VA_RANGE indefinitely,
+	// livelocking (~5700/s, Sentry hot, kernel idle) instead of surfacing a clean
+	// cudaErrorMemoryAllocation. So nvproxy never denies a managed VA reservation.
+	// It is still tracked (reserveUVMVA charges a.uvmVA) so the gpu scheduler can
+	// see it; it is simply never a basis for denial, and never counts against the
+	// pinned GPU budget below. Without a gmem kernel there is no per-container
+	// managed residency cap at all, which matches stock UVM behavior.
+	if kind == memKindUVMVA {
 		return true
 	}
-	if kind == memKindUVMVA && a.managedLimit != 0 {
-		if size > a.managedLimit || a.uvmVA > a.managedLimit-size {
-			return false
-		}
-	}
+	// Only pinned device memory (memKindVRAM) is charged against the GPU budget:
+	// it is the hard, non-pageable allocation. Written so that an
+	// application-chosen size cannot overflow the comparison and be wrongly
+	// admitted.
 	if a.gpuLimit != 0 {
-		used := a.vram + a.uvmVA
-		if a.gmemActive {
-			// Managed memory is accounted and evicted by the kernel under gmem;
-			// only pinned memory is charged against the sandbox's GPU budget.
-			used = a.vram
-		}
-		if size > a.gpuLimit || used > a.gpuLimit-size {
+		if size > a.gpuLimit || a.vram > a.gpuLimit-size {
 			return false
 		}
 	}

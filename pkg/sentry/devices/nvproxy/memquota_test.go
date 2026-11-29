@@ -553,11 +553,13 @@ func TestLimitOverflowDenied(t *testing.T) {
 	}
 }
 
-// TestLimitSharedBetweenVRAMAndUVM tests that device memory and reserved
-// unified memory address space draw on the same GPU memory budget: unified
-// memory is committed into device memory, so accounting them separately would
-// let a sandbox obtain twice its limit.
-func TestLimitSharedBetweenVRAMAndUVM(t *testing.T) {
+// TestUVMReservationNotChargedAgainstGPULimit tests that a managed (CUDA unified
+// memory) VA reservation is admitted regardless of the pinned GPU budget. A
+// reservation is address space, not device residency -- unified memory is
+// demand-paged -- so it is not charged against gpuLimit, which bounds only
+// pinned (non-pageable) device memory. Managed device residency is capped
+// separately by the host kernel's gmem.
+func TestUVMReservationNotChargedAgainstGPULimit(t *testing.T) {
 	ctx := context.Background()
 	nvp := &nvproxy{}
 	nvp.memAcct.gpuLimit = 8192
@@ -565,42 +567,37 @@ func TestLimitSharedBetweenVRAMAndUVM(t *testing.T) {
 	fd := newTestUVMFD(nvp)
 	var ms testMappingSpace
 
+	// Consume part of the pinned budget.
 	addMem(t, nvp, client, handle(10), nvgpu.NV01_MEMORY_LOCAL_USER, 4096, handle(nvgpu.NV01_NULL_OBJECT))
 
-	// UVM reservation draws on the same budget.
-	if err := fd.AddMapping(ctx, ms, addrRange(0x100000, 4096), 0, true); err != nil {
-		t.Fatalf("AddMapping within limit: %v", err)
+	// A managed reservation far larger than the entire GPU budget is admitted:
+	// before the fix this was refused once it exceeded the (wrongly shared)
+	// budget, and CUDA livelocked retrying mmap(MAP_FIXED)+UVM_VALIDATE_VA_RANGE.
+	if err := fd.AddMapping(ctx, ms, addrRange(0x100000, 1<<30), 0, true); err != nil {
+		t.Fatalf("AddMapping of a 1 GiB reservation over an 8 KiB budget: got %v, want admitted", err)
 	}
-	checkUVMUsage(t, nvp, 4096)
-
-	// The budget is now exhausted by the two together.
-	if err := fd.AddMapping(ctx, ms, addrRange(0x200000, 4096), 4096, true); err == nil {
-		t.Errorf("AddMapping beyond limit succeeded, want ENOMEM")
-	}
-	checkUVMUsage(t, nvp, 4096)
+	checkUVMUsage(t, nvp, 1<<30)
 }
 
-// TestLimitDeniedMappingNotTracked tests that a mapping refused for exceeding
-// the limit is not left in the mapping set, which would otherwise release a
-// charge that was never taken when it is later unmapped.
-func TestLimitDeniedMappingNotTracked(t *testing.T) {
+// TestUVMReservationAdmittedBeyondManagedCap tests that a managed VA reservation
+// larger than the managed cap is admitted rather than refused: the managed cap
+// is a device-residency limit enforced by the kernel's gmem, so nvproxy must not
+// gate the VA reservation on it. Refusing it livelocked cudaMallocManaged.
+func TestUVMReservationAdmittedBeyondManagedCap(t *testing.T) {
 	ctx := context.Background()
 	nvp := &nvproxy{}
-	nvp.memAcct.gpuLimit = 4096
+	nvp.memAcct.managedLimit = 1 << 30 // 1 GiB residency cap
 	fd := newTestUVMFD(nvp)
 	var ms testMappingSpace
 
-	if err := fd.AddMapping(ctx, ms, addrRange(0x100000, 4096), 0, true); err != nil {
-		t.Fatalf("AddMapping: %v", err)
+	// 2 GiB reservation over a 1 GiB cap: admitted and tracked.
+	if err := fd.AddMapping(ctx, ms, addrRange(0x100000, 2<<30), 0, true); err != nil {
+		t.Fatalf("AddMapping of 2 GiB over a 1 GiB managed cap: got %v, want admitted", err)
 	}
-	checkUVMUsage(t, nvp, 4096)
+	checkUVMUsage(t, nvp, 2<<30)
 
-	if err := fd.AddMapping(ctx, ms, addrRange(0x200000, 4096), 4096, true); err == nil {
-		t.Fatalf("AddMapping beyond limit succeeded, want ENOMEM")
-	}
-
-	// Removing the mapping that was actually made returns the account to zero.
-	fd.RemoveMapping(ctx, ms, addrRange(0x100000, 4096), 0, true)
+	// Unmapping returns the tracked reservation to zero.
+	fd.RemoveMapping(ctx, ms, addrRange(0x100000, 2<<30), 0, true)
 	checkUVMUsage(t, nvp, 0)
 }
 
@@ -821,17 +818,9 @@ func TestLimitDenialWarnsOnce(t *testing.T) {
 	if !nvp.memAcct.warnedDenied {
 		t.Errorf("warnedDenied = false after denials, want true")
 	}
-
-	// A denial on the UVM path shares the same flag, so that a workload using
-	// both kinds is not reported twice.
-	nvp2 := &nvproxy{}
-	nvp2.memAcct.gpuLimit = 4096
-	if nvp2.memAcct.reserveUVMVA(ctx, 8192) {
-		t.Fatalf("UVM reserve beyond limit succeeded")
-	}
-	if !nvp2.memAcct.warnedDenied {
-		t.Errorf("warnedDenied = false after UVM denial, want true")
-	}
+	// (Managed/UVM reservations are never denied -- the managed cap is a kernel-
+	// enforced residency limit, not a VA-reservation cap -- so only the pinned
+	// path exercises the warn-once throttle.)
 }
 
 // TestMaxTimesliceUnsetIsUnrestricted tests that a sandbox with no timeslice

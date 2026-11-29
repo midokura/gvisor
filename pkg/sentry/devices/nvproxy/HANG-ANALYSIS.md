@@ -1,5 +1,21 @@
 # Analysis: large managed-memory commit stalls under gVisor
 
+> **Update 2026-11-29 — read this first.** A *separate* and primary bug was later
+> found and fixed: nvproxy refused a managed VA *reservation* larger than the cap
+> (`admitOnLocked`/`reserveUVMVA`), and CUDA responded by retrying
+> `mmap(MAP_FIXED)+UVM_VALIDATE_VA_RANGE` **forever** — a hot livelock at
+> `cudaMallocManaged`, Sentry at ~57% of a core, **kernel idle**. On a floor-runsc
+> gmem kernel, `gmemActive` was false (the `setGmemLimit` ioctl erroring), so the
+> overcommit flip never applied. A bpftrace/`runsc debug --stacks` trace pinned it;
+> the fix admits managed VA reservations freely (the managed cap is a kernel-
+> enforced *residency* cap, not a VA cap). **This livelock — not slow paging — is
+> what every recent over-the-cap probe actually hit; those probes never reached the
+> memset.** The analysis below concerns a *different, earlier* symptom (a 6-min
+> memset block at **loadavg 0**, with the alloc already admitted under the pre-floor
+> runsc) and is **unverified since**: it can only be re-tested once allocations
+> succeed and the kernel residency cap is actually set (the `gmemActive` fix). Treat
+> the hypotheses below as open, not established.
+
 During the nv-0 cap smoke test, a probe that allocated **2 GiB of managed memory
 without a cap and touched all of it** (`cudaMallocManaged` + `cudaMemset` +
 `cudaDeviceSynchronize`) **blocked for >6 min at loadavg 0** (syscall-blocked, not
