@@ -159,7 +159,11 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 	nvp.memAcct.gpuDevLimit = opts.GPUMemoryLimitPerDevice
 	nvp.memAcct.managedLimit = opts.ManagedMemoryLimit
 	nvp.memAcct.managedFloor = opts.ManagedMemoryFloor
-	nvp.gmemGroup = uint64(os.Getpid())
+	// The sandbox's gmem (GVM container) id on the host is the sentry's host pid,
+	// unique per sandbox, pooling all its UVM va_spaces for managed accounting
+	// and container-scoped eviction. The control fd is set when a UVM device opens.
+	nvp.memAcct.gmemGroup = uint64(os.Getpid())
+	nvp.memAcct.gmemCtlFD = -1
 	nvp.maxTimesliceUs = opts.MaxTimesliceUs
 	nvp.setTimesliceUs = opts.SetTimesliceUs
 	nvp.setInterleaveLevel = opts.SetInterleaveLevel
@@ -368,11 +372,6 @@ type nvproxy struct {
 	// frontendDevice and frontendFD in the sandbox, so it accounts the
 	// sandbox's aggregate usage across all of its processes.
 	memAcct memAccount
-
-	// gmemGroup is this sandbox's gmem (GVM container) id on the host, under
-	// which all its UVM va_spaces are pooled for managed-memory accounting and
-	// container-scoped eviction. It is the sentry's host pid, unique per sandbox.
-	gmemGroup uint64
 
 	fdsMu       fdsMutex `state:"nosave"`
 	frontendFDs map[*frontendFD]struct{}

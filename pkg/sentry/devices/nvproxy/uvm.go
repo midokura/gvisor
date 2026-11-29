@@ -69,7 +69,8 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	// memory container-scoped (GVM gmem). Best-effort: a kernel without gmem
 	// support fails the ioctl, which is expected and ignored.
 	_, managedCap, _ := dev.nvp.memAcct.contract()
-	if _, err := setGmemLimit(fd.hostFD, dev.nvp.gmemGroup, managedCap); err != nil {
+	dev.nvp.memAcct.setGmemCtlFD(fd.hostFD)
+	if _, err := setGmemLimit(fd.hostFD, dev.nvp.memAcct.gmemGroup, managedCap); err != nil {
 		log.Debugf("nvproxy: gmem not set on uvm fd (kernel may lack gmem support): %v", err)
 	}
 	return &fd.vfsfd, nil
@@ -103,6 +104,7 @@ type uvmFD struct {
 
 // Release implements vfs.FileDescriptionImpl.Release.
 func (fd *uvmFD) Release(context.Context) {
+	fd.dev.nvp.memAcct.clearGmemCtlFD(fd.hostFD)
 	fdnotifier.RemoveFD(fd.hostFD)
 	fd.queue.Notify(waiter.EventHUp)
 	fd.memmapFile.MappableRelease()

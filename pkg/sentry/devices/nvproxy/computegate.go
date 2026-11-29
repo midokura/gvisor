@@ -733,6 +733,9 @@ func (g *computeGate) follow(schedFD int, id string, weight uint64, percent uint
 			}
 			rep := gpusched.Report{Submissions: g.submissions.Swap(0)}
 			if acct != nil {
+				// Re-assert the cap on the kernel and pull back its real
+				// resident/evicted bytes before reporting them upward.
+				acct.refreshGmem()
 				rep.Pinned, rep.ManagedResident, rep.ManagedSwapped, rep.Demand = acct.report()
 			}
 			if err := conn.SendReport(rep); err != nil {

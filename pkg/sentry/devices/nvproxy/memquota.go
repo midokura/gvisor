@@ -333,6 +333,18 @@ type memAccount struct {
 	managedSwapped uint64
 	demand         uint64
 
+	// gmem control: the host kernel's GVM gmem interface (UVM_SET_GMEM_LIMIT).
+	// gmemGroup is this sandbox's group id (set at Register); gmemCtlFD is a host
+	// UVM fd to issue the control ioctl on, -1 until a UVM device is opened.
+	// gmemResident/gmemSwapped are the kernel's reported device-resident and
+	// cumulative-evicted managed bytes, read back each period; gmemActive is set
+	// once the kernel answers, meaning it supports gmem.
+	gmemGroup    uint64
+	gmemCtlFD    int32
+	gmemResident uint64
+	gmemSwapped  uint64
+	gmemActive   bool
+
 	// devVRAM is the device memory charged on each GPU, and unattributedVRAM
 	// the device memory whose GPU is unknown. Both are maintained only while
 	// gpuDevLimit is set; without it every charge is unattributed.
@@ -633,7 +645,58 @@ func (a *memAccount) contract() (pinnedCap, managedCap, managedFloor uint64) {
 func (a *memAccount) report() (pinned, managedResident, managedSwapped, demand uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// When the kernel supports gmem its figures are authoritative: gmemResident
+	// is actual device-resident managed memory (vs. uvmVA, only the reserved
+	// upper bound), and gmemSwapped the real GPU->host eviction. Otherwise fall
+	// back to the VA reservation with nothing swapped.
+	if a.gmemActive {
+		return a.vram, a.gmemResident, a.gmemSwapped, a.demand
+	}
 	return a.vram, a.uvmVA, a.managedSwapped, a.demand
+}
+
+// setGmemCtlFD records a host UVM fd to issue the gmem control ioctl on, if none
+// is recorded yet. Called when the sandbox opens a UVM device.
+func (a *memAccount) setGmemCtlFD(fd int32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gmemCtlFD < 0 {
+		a.gmemCtlFD = fd
+	}
+}
+
+// clearGmemCtlFD forgets the control fd when it is the one being closed, so a
+// closed descriptor is not reused for the control ioctl.
+func (a *memAccount) clearGmemCtlFD(fd int32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gmemCtlFD == fd {
+		a.gmemCtlFD = -1
+		a.gmemActive = false
+	}
+}
+
+// refreshGmem re-asserts the sandbox's managed cap on the kernel and reads back
+// its device-resident and evicted bytes, which report() then surfaces to the
+// scheduler. No-op without a control fd, and best-effort: a kernel without gmem
+// support never sets gmemActive. The ioctl is issued without the lock held,
+// since it is a blocking host call.
+func (a *memAccount) refreshGmem() {
+	a.mu.Lock()
+	fd, group, limit := a.gmemCtlFD, a.gmemGroup, a.managedLimit
+	a.mu.Unlock()
+	if fd < 0 {
+		return
+	}
+	params, err := setGmemLimit(fd, group, limit)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.gmemActive = true
+	a.gmemResident = params.ResidentBytes
+	a.gmemSwapped = params.EvictedBytes
+	a.mu.Unlock()
 }
 
 // fbInfoUnitBytes is the unit, in bytes, of the memory sizes reported by
