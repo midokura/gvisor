@@ -169,6 +169,36 @@ func NewDeviceTable() (*DeviceTable, error) {
 	return t, nil
 }
 
+// DeviceMemory returns each GPU's physical memory in bytes, keyed by DeviceID
+// (the nvidia-smi index, matching NewDeviceTable). It is read separately from
+// the device table so the memory scheduler can be enabled without disturbing
+// device enumeration. It returns an error if nvidia-smi cannot be run.
+func DeviceMemory() (map[DeviceID]uint64, error) {
+	out, err := exec.Command("nvidia-smi", "--query-gpu=index,memory.total", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return nil, fmt.Errorf("reading GPU memory with nvidia-smi: %w", err)
+	}
+	mem := make(map[DeviceID]uint64)
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	for sc.Scan() {
+		f := strings.Split(sc.Text(), ",")
+		if len(f) < 2 {
+			continue
+		}
+		index, err := strconv.Atoi(strings.TrimSpace(f[0]))
+		if err != nil {
+			continue
+		}
+		// memory.total is reported in MiB under --format=...,nounits.
+		mib, err := strconv.ParseUint(strings.TrimSpace(f[1]), 10, 64)
+		if err != nil {
+			continue
+		}
+		mem[DeviceID(index)] = mib << 20
+	}
+	return mem, nil
+}
+
 // parseDeviceQuery reads the output of the nvidia-smi query above, whose rows
 // look like:
 //

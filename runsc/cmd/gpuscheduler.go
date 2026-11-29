@@ -123,6 +123,17 @@ func (g *GPUScheduler) Execute(_ context.Context, f *flag.FlagSet, args ...any) 
 		server.SetDeviceTable(table)
 		log.Infof("Scheduling %d GPUs separately", table.Devices())
 	}
+	// Learn each GPU's physical memory, which enables memory scheduling: the
+	// controller admits sandboxes against it and overcommits managed memory
+	// within it. Without it the scheduler divides compute only, as before.
+	if mem, err := gpusched.DeviceMemory(); err != nil {
+		log.Warningf("Dividing compute only: GPU memory could not be read, so memory overcommit is disabled: %v", err)
+	} else {
+		for d, bytes := range mem {
+			server.SetDeviceMemory(d, bytes)
+		}
+		log.Infof("Memory scheduling enabled on %d GPUs", len(mem))
+	}
 	if g.measure {
 		// A sandbox cannot see how long the GPU spent on what it submitted, so
 		// without this a sandbox that runs far past its window is
