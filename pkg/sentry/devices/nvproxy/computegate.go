@@ -725,15 +725,17 @@ func (g *computeGate) follow(schedFD int, id string, weight uint64, percent uint
 			// The window (which the scheduler zeroes when this sandbox is detached
 			// because its working set is not resident) is applied by the gate as
 			// usual. The memory part of the directive -- reclaiming managed pages
-			// and swapping them back -- is enacted by the UVM control path, which
-			// is the kernel-side work; until that lands the directive is logged.
+			// (EvictBytes) or restoring them (SwapIn) -- is enacted by moving the
+			// managed limit asserted on the kernel, so its gmem evictor drains or
+			// releases this sandbox's managed pages. refreshGmem below re-asserts it.
 			g.setGrant(a.Grant())
-			if a.EvictBytes > 0 || a.SwapIn || a.Detach {
+			if acct != nil && (a.EvictBytes > 0 || a.SwapIn || a.Detach) {
+				acct.applyMemDirective(a.EvictBytes, a.SwapIn, a.Detach)
 				log.Debugf("nvproxy: GPU memory directive for %q: evict=%d swap_in=%v detach=%v", id, a.EvictBytes, a.SwapIn, a.Detach)
 			}
 			rep := gpusched.Report{Submissions: g.submissions.Swap(0)}
 			if acct != nil {
-				// Re-assert the cap on the kernel and pull back its real
+				// Assert the enforced limit on the kernel and pull back its real
 				// resident/evicted bytes before reporting them upward.
 				acct.refreshGmem()
 				rep.Pinned, rep.ManagedResident, rep.ManagedSwapped, rep.Demand = acct.report()

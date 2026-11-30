@@ -110,12 +110,20 @@ type Assignment struct {
 	AllowanceNS int64 `json:"allowance_ns"`
 	PhaseNS     int64 `json:"phase_ns"`
 
-	// The memory directive from the memory scheduler (gcgroup). EvictBytes asks
-	// the sandbox to reclaim that many managed bytes (ask the app via the
-	// notification fd first, then migrate); SwapIn to bring swapped pages back;
-	// Detach that its working set is not resident, so its window is zero and it
-	// should take its work off the GPU until swap-in completes. All zero/false is
-	// an ordinary compute-only assignment.
+	// The memory directive from the memory scheduler (gcgroup). EvictBytes asks the
+	// sandbox to reclaim that many managed bytes; SwapIn to bring swapped pages back;
+	// Detach that its working set is not resident, so its window is zero and it should
+	// take its work off the GPU until swap-in completes. All zero/false is an ordinary
+	// compute-only assignment.
+	//
+	// EvictBytes is PER-PERIOD and RELATIVE to the resident the sandbox reported in
+	// the report that preceded this assignment -- the amount to shed from where it is
+	// now, not a cumulative or until-done total. The scheduler recomputes it each
+	// period from the latest report, and the sandbox enacts it by lowering its managed
+	// limit to (reported resident - EvictBytes), so the two agree and it does not
+	// compound. The sandbox's enactment evicts the kernel's coldest managed pages;
+	// app-guided eviction (notify the app via a usermemfd FREE handler before
+	// migrating) is a planned refinement, not yet wired.
 	EvictBytes uint64 `json:"evict_bytes,omitempty"`
 	SwapIn     bool   `json:"swap_in,omitempty"`
 	Detach     bool   `json:"detach,omitempty"`

@@ -182,6 +182,9 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 	nvp.memAcct.gpuDevLimit = opts.GPUMemoryLimitPerDevice
 	nvp.memAcct.managedLimit = opts.ManagedMemoryLimit
 	nvp.memAcct.managedFloor = opts.ManagedMemoryFloor
+	// The enforced limit starts at the static cap -- no squeeze until the scheduler
+	// issues a memory directive (applyMemDirective).
+	nvp.memAcct.managedEnforced = opts.ManagedMemoryLimit
 	// The sandbox's gmem (GVM container) group id pools all its UVM va_spaces for
 	// managed accounting and container-scoped eviction, and must be unique per
 	// sandbox. It must NOT be os.Getpid(): the sentry runs as pid 1 in its own pid

@@ -841,6 +841,48 @@ func TestGmemGroupID(t *testing.T) {
 	}
 }
 
+// TestApplyMemDirective tests that a scheduler memory directive moves the enforced
+// managed limit as intended: EvictBytes squeezes it below the current resident down
+// to (but never through) the floor and never to 0 (which the kernel reads as
+// uncapped), SwapIn restores the static cap, the squeeze is sticky across empty
+// directives, and a detached tenant is not restored.
+func TestApplyMemDirective(t *testing.T) {
+	const GiB = 1 << 30
+	const minSqueeze = gmemMinSqueezeBytes
+	for _, tc := range []struct {
+		name                                   string
+		cap, floor, resident, enforced0, evict uint64
+		swapIn, detach                         bool
+		want                                   uint64
+	}{
+		{name: "partial evict drops resident by that much", cap: 2 * GiB, resident: 2 * GiB, enforced0: 2 * GiB, evict: 512 << 20, want: 2*GiB - (512 << 20)},
+		{name: "evict-all with a floor drains to the floor", cap: GiB, floor: 256 << 20, resident: GiB, enforced0: GiB, evict: GiB, want: 256 << 20},
+		{name: "evict is clamped up to the floor", cap: GiB, floor: 256 << 20, resident: GiB, enforced0: GiB, evict: 900 << 20, want: 256 << 20},
+		{name: "evict-all with no floor squeezes to the nonzero minimum, not 0/uncapped", cap: GiB, resident: GiB, enforced0: GiB, evict: GiB, want: minSqueeze},
+		{name: "evict with resident still unread (0) does not uncap", cap: GiB, resident: 0, enforced0: GiB, evict: 512 << 20, want: minSqueeze},
+		{name: "evict beats a same-directive swap-in (detached tenant stays out)", cap: GiB, resident: GiB, enforced0: GiB, evict: GiB, swapIn: true, want: minSqueeze},
+		{name: "swap-in restores the full cap", cap: 2 * GiB, resident: 512 << 20, enforced0: 512 << 20, swapIn: true, want: 2 * GiB},
+		{name: "uncapped swap-in releases to 0 (uncapped)", cap: 0, resident: 512 << 20, enforced0: 512 << 20, swapIn: true, want: 0},
+		{name: "uncapped squeeze is a finite limit, not 0", cap: 0, resident: GiB, enforced0: 0, evict: 512 << 20, want: GiB - (512 << 20)},
+		{name: "detach-only leaves the squeeze in place", cap: GiB, resident: GiB, enforced0: 512 << 20, detach: true, want: 512 << 20},
+		{name: "empty directive is sticky: no restore without swap-in", cap: GiB, resident: GiB, enforced0: 256 << 20, want: 256 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &memAccount{
+				managedLimit:    tc.cap,
+				managedFloor:    tc.floor,
+				managedEnforced: tc.enforced0,
+				gmemResident:    tc.resident,
+			}
+			a.applyMemDirective(tc.evict, tc.swapIn, tc.detach)
+			if got := a.managedEnforced; got != tc.want {
+				t.Errorf("applyMemDirective(evict=%d, swapIn=%v, detach=%v) [cap=%d floor=%d resident=%d enforced0=%d]: managedEnforced=%d, want %d",
+					tc.evict, tc.swapIn, tc.detach, tc.cap, tc.floor, tc.resident, tc.enforced0, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestMaxTimesliceUnsetIsUnrestricted tests that a sandbox with no timeslice
 // limit configured is not subject to one, so that enabling the limit is opt-in
 // and existing sandboxes are unaffected.
