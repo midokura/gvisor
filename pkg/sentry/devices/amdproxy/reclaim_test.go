@@ -120,8 +120,11 @@ func TestVMSharingStillShares(t *testing.T) {
 func TestSignalPageOwnedWithoutSharing(t *testing.T) {
 	var es eventShare
 	es.init(false)
-	if !es.claimPage(10) || !es.claimPage(10) {
+	if !es.claimPage(10) {
 		t.Fatal("the first process may not propose its page")
+	}
+	if !es.claimPage(10) {
+		t.Fatal("re-proposing its own page must be idempotent")
 	}
 	// The driver keeps one page per KFD process in every mode, so a later
 	// process's proposal must be dropped and its waits bounded.
