@@ -345,6 +345,15 @@ type memAccount struct {
 	gmemSwapped  uint64
 	gmemActive   bool
 
+	// gmemPeakResident is the high-water mark of gmemResident. managed-swapped
+	// (bytes currently paged to host) is estimated as peak - current, since the
+	// kernel's evicted counter is cumulative (never decremented) and so cannot be
+	// read as "currently on host". It is reset when the sandbox frees managed VA
+	// (releaseUVMVA), so a deliberate shrink (cudaFree/exit) is not counted as
+	// swapped -- which would otherwise misfire SwapIn and the Preempted class.
+	// Approximate: see report().
+	gmemPeakResident uint64
+
 	// managedEnforced is the managed-memory limit (bytes) currently asserted on the
 	// kernel via UVM_SET_GMEM_LIMIT. It starts at managedLimit (no squeeze) and is
 	// the value refreshGmem re-asserts each period. The scheduler's memory directives
@@ -525,6 +534,10 @@ func (a *memAccount) reserveOn(ctx context.Context, kind memKind, size uint64, d
 	if !a.admitOnLocked(kind, size, dev) {
 		used, limit := a.vram+a.uvmVA, a.gpuLimit
 		first := a.noteDenialLocked()
+		// Record the blocked bytes as demand so the scheduler can preempt a lower-
+		// tier neighbour to make room. Reported and cleared each period; max rather
+		// than sum so an app retrying the same allocation does not inflate it.
+		a.demand = max(a.demand, size)
 		a.mu.Unlock()
 		if first {
 			warnDenied(ctx, kind, size, used, limit)
@@ -624,6 +637,10 @@ func (a *memAccount) releaseUVMVA(ctx context.Context, size uint64) {
 	}
 	a.mu.Lock()
 	total := a.addLocked(memKindUVMVA, ^(size - 1))
+	// The working set just shrank, so drop the resident high-water mark; it rebuilds
+	// to current resident on the next refresh. This keeps the freed bytes from being
+	// reported as swapped (peak - current). See gmemPeakResident.
+	a.gmemPeakResident = 0
 	a.mu.Unlock()
 	if ctx.IsLogging(log.Debug) {
 		ctx.Debugf("nvproxy: released %d bytes of %s, total %d", size, memKindUVMVA, total)
@@ -664,14 +681,24 @@ func (a *memAccount) contract() (pinnedCap, managedCap, managedFloor uint64) {
 func (a *memAccount) report() (pinned, managedResident, managedSwapped, demand uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	// When the kernel supports gmem its figures are authoritative: gmemResident
-	// is actual device-resident managed memory (vs. uvmVA, only the reserved
-	// upper bound), and gmemSwapped the real GPU->host eviction. Otherwise fall
-	// back to the VA reservation with nothing swapped.
+	// When the kernel supports gmem, gmemResident is actual device-resident managed
+	// memory (vs. uvmVA, only the reserved upper bound). Managed-swapped is estimated
+	// as peak resident minus current: the kernel's cumulative evicted counter cannot
+	// report "currently on host", and gmemPeakResident is reset on frees so a shrink
+	// is not miscounted as swapped. Otherwise fall back to the VA reservation with
+	// nothing swapped.
+	// demand is report-and-clear: it reflects allocations blocked since the last
+	// report, so it does not latch once pressure resolves.
+	demand := a.demand
+	a.demand = 0
 	if a.gmemActive {
-		return a.vram, a.gmemResident, a.gmemSwapped, a.demand
+		var swapped uint64
+		if a.gmemPeakResident > a.gmemResident {
+			swapped = a.gmemPeakResident - a.gmemResident
+		}
+		return a.vram, a.gmemResident, swapped, demand
 	}
-	return a.vram, a.uvmVA, a.managedSwapped, a.demand
+	return a.vram, a.uvmVA, a.managedSwapped, demand
 }
 
 // setGmemCtlFD records a host UVM fd to issue the gmem control ioctl on, if none
@@ -724,6 +751,9 @@ func (a *memAccount) markGmemActive(resident, swapped uint64) {
 	a.gmemActive = true
 	a.gmemResident = resident
 	a.gmemSwapped = swapped
+	if resident > a.gmemPeakResident {
+		a.gmemPeakResident = resident
+	}
 }
 
 // enforced returns the managed limit currently being enforced on the kernel and the
