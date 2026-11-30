@@ -97,11 +97,29 @@ type Manager struct {
 	mu       sync.Mutex
 	physical uint64
 	c        map[string]*Container
+
+	// headroomPerContainer is device memory reserved per admitted container in
+	// Plan's pressure threshold, for a context's device footprint beyond the bytes
+	// the sandbox reports (CUDA context + libraries) plus a report-skew buffer.
+	// Without it, device-pressure eviction fires only when honest reports exceed
+	// physical exactly, which barely happens on real hardware. Zero by default (so
+	// the algorithm tests are unaffected); the production path sets it via
+	// SetHeadroomPerContainer. Tunable.
+	headroomPerContainer uint64
 }
 
 // New returns a Manager for a GPU with physical bytes of memory.
 func New(physical uint64) *Manager {
 	return &Manager{physical: physical, c: make(map[string]*Container)}
+}
+
+// SetHeadroomPerContainer sets the per-container device headroom reserved below
+// physical in Plan (see the field). The production path configures it; it defaults
+// to zero, which the algorithm tests rely on.
+func (m *Manager) SetHeadroomPerContainer(bytes uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.headroomPerContainer = bytes
 }
 
 // Admit adds c to the GPU if the sum of all pinned caps plus protected managed
@@ -188,7 +206,14 @@ func (m *Manager) Plan() []Evict {
 		floorTotal += float64(c.ManagedFloor)
 		weightTotal += weightOr1(c.Weight)
 	}
-	physical := float64(m.physical)
+	// The pressure threshold is physical minus a per-container headroom (see
+	// headroomPerContainer), so device-pressure eviction (steps 2-4) can fire as the
+	// honest reports approach usable rather than only when they exceed physical
+	// exactly. Admit still uses full physical for the hard-cap invariant.
+	physical := float64(m.physical) - float64(len(m.c))*float64(m.headroomPerContainer)
+	if physical < 0 {
+		physical = 0
+	}
 
 	var plan []Evict
 	evict := func(c *Container, bytes uint64, step int) {

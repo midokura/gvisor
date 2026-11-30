@@ -366,6 +366,9 @@ func (s *Server) registerLocked(sc *serverConn, devices []DeviceID) {
 			ctrl, ok := s.controllers[d]
 			if !ok {
 				ctrl = gcgroup.New(mem)
+				// Reserve per-container device headroom so pressure fires on honest
+				// reports (contexts consume device memory the sandbox does not report).
+				ctrl.SetDeviceHeadroomPerContainer(gcgroup.DefaultDeviceHeadroomPerContainer)
 				s.controllers[d] = ctrl
 			}
 			if err := ctrl.Admit(&gcgroup.Group{

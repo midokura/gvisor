@@ -116,6 +116,14 @@ type Group struct {
 	// state is the controller's classification, kept across Plan calls so a
 	// preempted sandbox stays detached until its memory is actually back.
 	state State
+
+	// preemptedPeriods counts consecutive Plan calls this sandbox looked preempted
+	// by the floor-based heuristic (resident below its floor with pages swapped). It
+	// only detaches compute once that persists (preemptPersistPeriods), so a single-
+	// period swapped spike -- e.g. a process freeing pages at exit before its VA is
+	// released, or an over-reported swapped estimate -- cannot detach a running
+	// tenant. Deliberate (demand-driven) preemption still acts immediately.
+	preemptedPeriods int
 }
 
 // Directive is the joint memory+compute action for one sandbox in a plan.
@@ -146,6 +154,19 @@ func New(physical uint64) *Controller {
 	return &Controller{mem: memsched.New(physical), g: make(map[string]*Group)}
 }
 
+// DefaultDeviceHeadroomPerContainer is the production per-container device headroom
+// reserved below physical when deciding device pressure: a context's device
+// footprint beyond the bytes a sandbox reports (CUDA context + libraries) plus a
+// report-skew buffer. Empirically tunable.
+const DefaultDeviceHeadroomPerContainer = 128 << 20 // 128 MiB
+
+// SetDeviceHeadroomPerContainer configures the per-container device headroom used
+// when deciding device pressure. The server sets it for real hardware; it defaults
+// to zero so the scheduler's unit tests exercise exact physical thresholds.
+func (c *Controller) SetDeviceHeadroomPerContainer(bytes uint64) {
+	c.mem.SetHeadroomPerContainer(bytes)
+}
+
 // Admit adds a sandbox if its memory contract is admissible (the memsched
 // invariant: Σ pinned caps + Σ managed floors ≤ physical), returning an error
 // having changed nothing otherwise.
@@ -172,6 +193,11 @@ func (c *Controller) Remove(id string) {
 	c.mem.Remove(id)
 	delete(c.g, id)
 }
+
+// preemptPersistPeriods is how many consecutive Plan calls the floor-based
+// swapped-out signal must hold before a sandbox is detached, so a single-period
+// spike cannot stop a running tenant's compute. At ~10 reports/s this is ~0.3 s.
+const preemptPersistPeriods = 3
 
 // ReportMemory records a sandbox's reported usage (from nvproxy's MemReport):
 // pinned and managed bytes resident on the GPU, and managed bytes swapped to host.
@@ -229,13 +255,24 @@ func (c *Controller) Plan() []Directive {
 	out := make([]Directive, 0, len(c.g))
 	for _, g := range c.sortedGroups() {
 		d := Directive{ID: g.ID, Max: g.Max, EvictBytes: evict[g.ID]}
+		// The floor-based "swapped out" signal can spike for a single period (a
+		// process freeing pages at exit before its VA is released, or an over-
+		// reported swapped estimate), so it only counts as preemption once it has
+		// persisted. Deliberate (demand-driven) preemption below still acts at once.
+		floorSwappedOut := g.ManagedFloor > 0 && g.ManagedResident < g.ManagedFloor && g.ManagedSwapped > 0
+		if floorSwappedOut {
+			g.preemptedPeriods++
+		} else {
+			g.preemptedPeriods = 0
+		}
 		switch {
 		case preempt[g.ID]:
 			g.state = Preempted
 			d.EvictBytes = g.ManagedResident // swap its whole working set out
-		case g.ManagedFloor > 0 && g.ManagedResident < g.ManagedFloor && g.ManagedSwapped > 0:
-			// Working set was swapped out (pages on the host) — not merely a
-			// sandbox that has not yet allocated up to its floor, which runs fine.
+		case floorSwappedOut && g.preemptedPeriods >= preemptPersistPeriods:
+			// Working set has been swapped out (pages on the host) for several
+			// periods — not a sandbox that merely has not allocated up to its floor,
+			// and not a one-period spike that would falsely detach a running tenant.
 			g.state = Preempted
 		case evict[g.ID] > 0:
 			g.state = MemoryLimited

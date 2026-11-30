@@ -83,9 +83,16 @@ func TestSwappedOutBelowFloorDetaches(t *testing.T) {
 	c.Admit(&Group{ID: "a", Weight: 100, ManagedFloor: 300})
 	// Its working set is not resident (100 < floor 300), 250 on host.
 	c.ReportMemory("a", 0, 100, 250)
+	// The floor-based signal must persist before it detaches, so a one-period spike
+	// cannot stop a running tenant: not detached until it has held for the threshold.
+	for i := 0; i < preemptPersistPeriods-1; i++ {
+		if a := find(c.Plan(), "a"); a.Compute == ComputeDetached {
+			t.Fatalf("detached after %d period(s), before the persistence threshold: %+v", i+1, a)
+		}
+	}
 	a := find(c.Plan(), "a")
 	if a.State != Preempted || a.Compute != ComputeDetached || a.Weight != 0 || !a.SwapIn {
-		t.Fatalf("a with working set swapped out should detach + swap-in, got %+v", a)
+		t.Fatalf("a swapped out for %d periods should detach + swap-in, got %+v", preemptPersistPeriods, a)
 	}
 }
 
@@ -93,8 +100,13 @@ func TestRecoveryReattachesOnlyWhenResident(t *testing.T) {
 	c := New(1000)
 	c.Admit(&Group{ID: "a", Weight: 100, ManagedFloor: 300})
 	c.ReportMemory("a", 0, 100, 250) // swapped out
-	if d := find(c.Plan(), "a"); d.State != Preempted {
-		t.Fatalf("precondition: a should be preempted, got %+v", d)
+	// Hold the swapped-out signal past the persistence threshold so it detaches.
+	var d Directive
+	for i := 0; i < preemptPersistPeriods; i++ {
+		d = find(c.Plan(), "a")
+	}
+	if d.State != Preempted || d.Compute != ComputeDetached {
+		t.Fatalf("precondition: a should be preempted after %d periods, got %+v", preemptPersistPeriods, d)
 	}
 	// Still recovering: resident below floor -> stays detached.
 	c.ReportMemory("a", 0, 200, 150)

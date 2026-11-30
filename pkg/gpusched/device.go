@@ -182,7 +182,13 @@ func NewDeviceTable() (*DeviceTable, error) {
 func DeviceMemory() (map[DeviceID]uint64, error) {
 	out, err := exec.Command("nvidia-smi", "--query-gpu=index,memory.total,memory.reserved", "--format=csv,noheader,nounits").Output()
 	if err != nil {
-		return nil, fmt.Errorf("reading GPU memory with nvidia-smi: %w", err)
+		// nvidia-smi fails the whole query (not just one column) if memory.reserved
+		// is unknown on an older driver, so fall back to total alone (reserve
+		// treated as 0). A per-row check cannot recover from a whole-query failure.
+		out, err = exec.Command("nvidia-smi", "--query-gpu=index,memory.total", "--format=csv,noheader,nounits").Output()
+		if err != nil {
+			return nil, fmt.Errorf("reading GPU memory with nvidia-smi: %w", err)
+		}
 	}
 	mem := make(map[DeviceID]uint64)
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
