@@ -230,7 +230,7 @@ func uvmInitialize(ui *uvmIoctlState) (uintptr, error) {
 	// unenrolled va_space would be neither capped nor counted. Done here at init so
 	// the cap applies even without the gpu-scheduler broker; the broker's refreshGmem
 	// later re-asserts and reads usage back on the control fd (see setGmemCtlFD).
-	a := ui.fd.dev.nvp.memAcct
+	a := &ui.fd.dev.nvp.memAcct
 	_, managedCap, managedFloor := a.contract()
 	if params, err := setGmemLimit(ui.fd.hostFD, a.gmemGroup, managedCap, managedFloor); err == nil {
 		// Record the first successfully-initialized fd as the control fd for the
