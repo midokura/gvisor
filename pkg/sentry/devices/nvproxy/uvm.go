@@ -64,19 +64,14 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	}
 	fd.memmapFile.SetFD(int(fd.hostFD))
 	fd.memmapFile.RequireAddrEqualsFileOffset()
-	// Enroll this va_space in the sandbox's gmem group and set its managed-memory
-	// cap, so the host kernel accounts and evicts the sandbox's managed (UVM)
-	// memory container-scoped (GVM gmem). Best-effort: a kernel without gmem
-	// support fails the ioctl, which is expected and ignored.
-	_, managedCap, managedFloor := dev.nvp.memAcct.contract()
-	dev.nvp.memAcct.setGmemCtlFD(fd.hostFD)
-	if params, err := setGmemLimit(fd.hostFD, dev.nvp.memAcct.gmemGroup, managedCap, managedFloor); err != nil {
-		log.Debugf("nvproxy: gmem not set on uvm fd (kernel may lack gmem support): %v", err)
-	} else {
-		// gmem answered: managed memory now overcommits (admitOnLocked) and the
-		// kernel evicts it container-scoped to the cap.
-		dev.nvp.memAcct.markGmemActive(params.ResidentBytes, params.EvictedBytes)
-	}
+	// The sandbox's managed-memory cap is NOT set here: UVM_SET_GMEM_LIMIT needs the
+	// fd's va_space, which only UVM_INITIALIZE creates. Issued at Open it would hit
+	// UVM_ROUTE_CMD_STACK_INIT_CHECK, which sets RMStatus=NV_ERR_ILLEGAL_ACTION and
+	// silently skips the set while the ioctl still returns 0 -- leaving the sandbox
+	// believing it is capped when it is not. Each UVM fd enrolls its own va_space
+	// into the sandbox's gmem group (and the first picks up the control fd) in
+	// uvmInitialize, once that va_space exists -- so the cap holds for every process
+	// in a multi-process sandbox, and even without the gpu-scheduler broker.
 	return &fd.vfsfd, nil
 }
 
@@ -226,6 +221,24 @@ func uvmInitialize(ui *uvmIoctlState) (uintptr, error) {
 	}
 	if _, err := ioctlParams.CopyOut(ui.t, ui.ioctlParamsAddr); err != nil {
 		return n, err
+	}
+	// The va_space on THIS fd now exists, so set the managed-memory cap on it. That
+	// enrolls the fd's va_space into the sandbox's gmem group: kernel group
+	// membership is per-va_space (UVM_SET_GMEM_LIMIT sets va_space->gmem_group), so
+	// EVERY UVM fd must be enrolled, not just the first -- a multi-process sandbox
+	// (vLLM engine + workers, any fork/spawn CUDA app) opens several, and an
+	// unenrolled va_space would be neither capped nor counted. Done here at init so
+	// the cap applies even without the gpu-scheduler broker; the broker's refreshGmem
+	// later re-asserts and reads usage back on the control fd (see setGmemCtlFD).
+	a := ui.fd.dev.nvp.memAcct
+	_, managedCap, managedFloor := a.contract()
+	if params, err := setGmemLimit(ui.fd.hostFD, a.gmemGroup, managedCap, managedFloor); err == nil {
+		// Record the first successfully-initialized fd as the control fd for the
+		// broker's periodic refreshGmem (read-back + re-assert of the group limit).
+		// Registering it here, not at Open, guarantees the control fd is one whose
+		// va_space exists -- an open-only/probe fd never becomes it.
+		a.setGmemCtlFD(ui.fd.hostFD)
+		a.markGmemActive(params.ResidentBytes, params.EvictedBytes)
 	}
 	return n, nil
 }

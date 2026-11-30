@@ -15,6 +15,7 @@
 package nvproxy
 
 import (
+	"fmt"
 	"runtime"
 	"unsafe"
 
@@ -54,6 +55,14 @@ func setGmemLimit(hostFD int32, group, limit, floor uint64) (nvgpu.UVM_SET_GMEM_
 	runtime.KeepAlive(&params)
 	if errno != 0 {
 		return params, errno
+	}
+	// The ioctl returns 0 even when the kernel declined to act -- notably when the
+	// fd has no va_space yet (UVM_INITIALIZE has not run): UVM_ROUTE_CMD_STACK_INIT_
+	// CHECK sets RMStatus=NV_ERR_ILLEGAL_ACTION and skips the set. Treat any non-
+	// NV_OK status as failure, so the caller does not mark gmem active (and enable
+	// managed overcommit) on a cap that was never actually applied.
+	if params.RMStatus != nvgpu.NV_OK {
+		return params, fmt.Errorf("UVM_SET_GMEM_LIMIT returned status %#x", params.RMStatus)
 	}
 	return params, nil
 }
