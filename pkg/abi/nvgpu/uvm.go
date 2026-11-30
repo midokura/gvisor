@@ -76,8 +76,14 @@ type UVM_SET_GMEM_LIMIT_PARAMS struct {
 	Floor         uint64
 	ResidentBytes uint64
 	EvictedBytes  uint64
-	RMStatus      uint32
-	Pad0          [4]byte
+	// SwappedBytes is the group's bytes CURRENTLY paged GPU->host (live: incremented
+	// on eviction, decremented on fault-back and free), unlike EvictedBytes which is
+	// cumulative. It lets the scheduler tell a genuinely swapped-out tenant from one
+	// merely holding reserved-but-untouched VA. Must stay in sync with the kernel's
+	// UVM_SET_GMEM_LIMIT_PARAMS layout (swappedBytes after evictedBytes).
+	SwappedBytes uint64
+	RMStatus     uint32
+	Pad0         [4]byte
 }
 
 // GetStatus implements hasStatusPtr.GetStatus.

@@ -336,12 +336,15 @@ type memAccount struct {
 	// gmem control: the host kernel's GVM gmem interface (UVM_SET_GMEM_LIMIT).
 	// gmemGroup is this sandbox's group id (set at Register); gmemCtlFD is a host
 	// UVM fd to issue the control ioctl on, -1 until a UVM device is opened.
-	// gmemResident/gmemSwapped are the kernel's reported device-resident and
-	// cumulative-evicted managed bytes, read back each period; gmemActive is set
-	// once the kernel answers, meaning it supports gmem.
+	// gmemResident/gmemEvicted/gmemSwapped are the kernel's reported device-resident,
+	// cumulative-evicted, and CURRENTLY-swapped (on host right now) managed bytes, read
+	// back each period. gmemEvicted is monotonic (a thrash-rate signal); gmemSwapped is
+	// live (decremented on fault-back and free), so it is the true on-host working set.
+	// gmemActive is set once the kernel answers, meaning it supports gmem.
 	gmemGroup    uint64
 	gmemCtlFD    int32
 	gmemResident uint64
+	gmemEvicted  uint64
 	gmemSwapped  uint64
 	gmemActive   bool
 
@@ -673,25 +676,12 @@ func (a *memAccount) report() (pinned, managedResident, managedSwapped, demand u
 	demand = a.demand
 	a.demand = 0
 	if a.gmemActive {
-		// gmemResident is actual device-resident managed memory. Managed-swapped is
-		// estimated as min(reserved VA - resident, cumulative evicted):
-		//  - uvmVA - resident over-reports (uvmVA is the reservation >= the touched
-		//    set) but errs toward an eager, harmless SwapIn, and stays right when the
-		//    working set far exceeds the cap (resident pinned at the cap);
-		//  - capping by the kernel's cumulative evicted counter stops reserved-but-
-		//    never-touched VA from reading as swapped, so a lazily-touched allocation
-		//    does not look Preempted every period (uvmVA >> resident but nothing was
-		//    ever evicted).
-		// An exact current-swapped figure needs a kernel counter (tracked follow-on);
-		// the planner also requires Preempted to persist before detaching.
-		var swapped uint64
-		if a.uvmVA > a.gmemResident {
-			swapped = a.uvmVA - a.gmemResident
-		}
-		if swapped > a.gmemSwapped {
-			swapped = a.gmemSwapped // cap by cumulative evicted (0 if never evicted)
-		}
-		return a.vram, a.gmemResident, swapped, demand
+		// gmemResident and gmemSwapped are the kernel's EXACT device-resident and
+		// currently-on-host managed bytes (the live gmem counters). gmemSwapped is
+		// decremented on fault-back and free, so a tenant holding reserved-but-
+		// untouched VA, or one that freed memory it had once evicted, correctly reads
+		// 0 swapped and is never falsely detached. No estimate is needed.
+		return a.vram, a.gmemResident, a.gmemSwapped, demand
 	}
 	return a.vram, a.uvmVA, a.managedSwapped, demand
 }
@@ -734,17 +724,18 @@ func (a *memAccount) refreshGmem() {
 	if err != nil {
 		return
 	}
-	a.markGmemActive(params.ResidentBytes, params.EvictedBytes)
+	a.markGmemActive(params.ResidentBytes, params.EvictedBytes, params.SwappedBytes)
 }
 
 // markGmemActive records that the kernel answered the gmem control ioctl -- so
-// it supports gmem, which turns on managed overcommit in admitOnLocked -- and
-// stores the device-resident and evicted bytes it reported.
-func (a *memAccount) markGmemActive(resident, swapped uint64) {
+// it supports gmem, which turns on managed overcommit in admitOnLocked -- and stores
+// the device-resident, cumulative-evicted, and currently-swapped bytes it reported.
+func (a *memAccount) markGmemActive(resident, evicted, swapped uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.gmemActive = true
 	a.gmemResident = resident
+	a.gmemEvicted = evicted
 	a.gmemSwapped = swapped
 }
 

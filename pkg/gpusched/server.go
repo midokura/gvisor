@@ -55,6 +55,12 @@ type Server struct {
 	// from GPU enumeration. A device absent here is not memory-scheduled.
 	devMem map[DeviceID]uint64
 
+	// deviceHeadroomPerContainer is reserved per sandbox below a device's physical
+	// memory when deciding device pressure (CUDA context footprint the sandbox does
+	// not report). Passed to each controller as it is created. Set by the caller from
+	// the --device-headroom-per-container flag; zero reserves nothing.
+	deviceHeadroomPerContainer uint64
+
 	conns map[ID]*serverConn
 
 	// prevGrants are the windows that were in effect on each device over the
@@ -138,6 +144,21 @@ func (s *Server) SetEnforcer(e Enforcer) {
 	if ap, ok := e.(ActivityPoller); ok {
 		s.activity = ap
 	}
+}
+
+// DefaultDeviceHeadroomPerContainer is gcgroup's default per-container device
+// headroom, re-exported so the gpu-scheduler command can use it as a flag default
+// without importing gcgroup.
+const DefaultDeviceHeadroomPerContainer = gcgroup.DefaultDeviceHeadroomPerContainer
+
+// SetDeviceHeadroomPerContainer sets the per-container device headroom reserved below
+// each device's physical memory when deciding device pressure. It applies to every
+// controller created afterward. The gpu-scheduler command sets it from
+// --device-headroom-per-container; zero reserves nothing.
+func (s *Server) SetDeviceHeadroomPerContainer(bytes uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deviceHeadroomPerContainer = bytes
 }
 
 // SetDeviceMemory tells the scheduler a device's physical GPU memory in bytes,
@@ -368,7 +389,7 @@ func (s *Server) registerLocked(sc *serverConn, devices []DeviceID) {
 				ctrl = gcgroup.New(mem)
 				// Reserve per-container device headroom so pressure fires on honest
 				// reports (contexts consume device memory the sandbox does not report).
-				ctrl.SetDeviceHeadroomPerContainer(gcgroup.DefaultDeviceHeadroomPerContainer)
+				ctrl.SetDeviceHeadroomPerContainer(s.deviceHeadroomPerContainer)
 				s.controllers[d] = ctrl
 			}
 			if err := ctrl.Admit(&gcgroup.Group{

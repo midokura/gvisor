@@ -35,6 +35,7 @@ type GPUScheduler struct {
 	period         time.Duration
 	measure        bool
 	runlistControl string
+	deviceHeadroom uint64
 }
 
 // Name implements subcommands.Command.Name.
@@ -83,6 +84,7 @@ func (g *GPUScheduler) SetFlags(f *flag.FlagSet) {
 	f.DurationVar(&g.period, "period", gpusched.DefaultPeriod, "length of the cycle that windows are placed within.")
 	f.BoolVar(&g.measure, "measure-usage", true, "judge sandboxes by what they take from the GPU, as reported by nvidia-smi, rather than by whether they submitted anything. Scheduling continues without it if nvidia-smi cannot be run.")
 	f.StringVar(&g.runlistControl, "runlist-control", "", "path of the ghost-instrumented driver's runlist control (e.g. /proc/driver/nvidia/gpusched). When set, the scheduler divides each GPU by driving the hardware runlist -- detach/attach and per-TSG timeslice -- which binds doorbell-submission workloads (cuBLAS) the compute gate cannot. Requires the ghost driver; empty leaves enforcement to the gate.")
+	f.Uint64Var(&g.deviceHeadroom, "device-headroom-per-container", gpusched.DefaultDeviceHeadroomPerContainer, "device memory in bytes reserved per sandbox below a GPU's physical memory when deciding device pressure, for a CUDA context's device footprint beyond what the sandbox reports (~300 MiB/context on A6000-class GPUs, GPU/driver-dependent). Only meaningful with memory scheduling.")
 }
 
 // FetchSpec implements util.SubCommand.FetchSpec.
@@ -113,6 +115,7 @@ func (g *GPUScheduler) Execute(_ context.Context, f *flag.FlagSet, args ...any) 
 	}
 
 	server := gpusched.NewServer(g.period)
+	server.SetDeviceHeadroomPerContainer(g.deviceHeadroom)
 	// Learn what GPUs the host has, so that sandboxes placed on different ones
 	// are not held to shares of each other. Without this every sandbox competes
 	// with every other, which is right for a host with one GPU and merely

@@ -238,7 +238,7 @@ func uvmInitialize(ui *uvmIoctlState) (uintptr, error) {
 		// Registering it here, not at Open, guarantees the control fd is one whose
 		// va_space exists -- an open-only/probe fd never becomes it.
 		a.setGmemCtlFD(ui.fd.hostFD)
-		a.markGmemActive(params.ResidentBytes, params.EvictedBytes)
+		a.markGmemActive(params.ResidentBytes, params.EvictedBytes, params.SwappedBytes)
 	}
 	return n, nil
 }

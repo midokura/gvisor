@@ -157,8 +157,11 @@ func New(physical uint64) *Controller {
 // DefaultDeviceHeadroomPerContainer is the production per-container device headroom
 // reserved below physical when deciding device pressure: a context's device
 // footprint beyond the bytes a sandbox reports (CUDA context + libraries) plus a
-// report-skew buffer. Empirically tunable.
-const DefaultDeviceHeadroomPerContainer = 128 << 20 // 128 MiB
+// report-skew buffer. Measured at ~300 MiB per context on A6000-class GPUs (nvidia-smi
+// used vs. reported resident), so the default errs a little high to make sure pressure
+// fires as tenants approach usable; it is GPU/driver-dependent, so the broker takes
+// --device-headroom-per-container to tune it per deployment.
+const DefaultDeviceHeadroomPerContainer = 320 << 20 // 320 MiB
 
 // SetDeviceHeadroomPerContainer configures the per-container device headroom used
 // when deciding device pressure. The server sets it for real hardware; it defaults
