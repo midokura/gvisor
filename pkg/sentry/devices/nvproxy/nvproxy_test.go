@@ -257,10 +257,11 @@ func TestFilterCapabilities(t *testing.T) {
 			nvgpu.UVM_TOOLS_READ_PROCESS_MEMORY: struct{}{},
 			// Similar deal for writing to UVM memory-mapped data.
 			nvgpu.UVM_TOOLS_WRITE_PROCESS_MEMORY: struct{}{},
-			// UVM_SET_GMEM_LIMIT_V2 is originated by the Sentry (setGmemLimit)
-			// to set the managed-memory residency cap and read swapped bytes; it
-			// is not forwarded from the application (unlike #82, which is in the
-			// guest ioctl table). Its seccomp rule is in uvmIoctlFilters.
+			// Both gmem cap ioctls are originated by the Sentry (setGmemLimit) to
+			// set the managed-memory residency cap and read swapped bytes; neither
+			// is forwarded from the application, so the guest cannot set its own
+			// cap. Their seccomp rules are in uvmIoctlFilters.
+			nvgpu.UVM_SET_GMEM_LIMIT:    struct{}{},
 			nvgpu.UVM_SET_GMEM_LIMIT_V2: struct{}{},
 		}
 	)

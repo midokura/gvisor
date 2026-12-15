@@ -217,7 +217,14 @@ func Init() {
 					nvgpu.UVM_VALIDATE_VA_RANGE:              uvmHandler(uvmIoctlSimple[nvgpu.UVM_VALIDATE_VA_RANGE_PARAMS], compUtil),
 					nvgpu.UVM_CREATE_EXTERNAL_RANGE:          uvmHandler(uvmIoctlSimple[nvgpu.UVM_CREATE_EXTERNAL_RANGE_PARAMS], compUtil),
 					nvgpu.UVM_MM_INITIALIZE:                  uvmHandler(uvmMMInitialize, compUtil),
-					nvgpu.UVM_SET_GMEM_LIMIT:                 uvmHandler(uvmIoctlSimple[nvgpu.UVM_SET_GMEM_LIMIT_PARAMS], compUtil),
+					// UVM_SET_GMEM_LIMIT (#82) is deliberately NOT in the guest ioctl
+					// table: the managed-memory residency cap is Sentry/broker-owned
+					// and enacted by the Sentry via RawSyscall (setGmemLimit), not
+					// forwarded from the application. Exposing it here would let a
+					// sandbox raise its own cap (or, via the Group field, target
+					// another tenant's), defeating overcommit enforcement. It is
+					// seccomp-permitted for the Sentry and listed in the test's
+					// nvproxyOnlyUVMIoctls, exactly like its V2 successor (#83).
 				},
 				controlCmd: map[uint32]controlCmdHandler{
 					nvgpu.NV0000_CTRL_CMD_CLIENT_GET_ADDR_SPACE_TYPE:                       ctrlHandler(rmControlSimple, compUtil),
@@ -533,7 +540,9 @@ func Init() {
 							nvgpu.UVM_VALIDATE_VA_RANGE:              ioctlInfo("UVM_VALIDATE_VA_RANGE", nvgpu.UVM_VALIDATE_VA_RANGE_PARAMS{}),
 							nvgpu.UVM_CREATE_EXTERNAL_RANGE:          ioctlInfo("UVM_CREATE_EXTERNAL_RANGE", nvgpu.UVM_CREATE_EXTERNAL_RANGE_PARAMS{}),
 							nvgpu.UVM_MM_INITIALIZE:                  ioctlInfo("UVM_MM_INITIALIZE", nvgpu.UVM_MM_INITIALIZE_PARAMS{}),
-							nvgpu.UVM_SET_GMEM_LIMIT:                 ioctlInfo("UVM_SET_GMEM_LIMIT", nvgpu.UVM_SET_GMEM_LIMIT_PARAMS{}),
+							// UVM_SET_GMEM_LIMIT (#82) omitted: Sentry-originated, not a
+							// guest ioctl (see the handler table), so it is absent from
+							// both tables in lockstep — like #83.
 						},
 						ControlInfos: map[uint32]IoctlInfo{
 							nvgpu.NV0000_CTRL_CMD_CLIENT_GET_ADDR_SPACE_TYPE:                       simpleIoctlInfo("NV0000_CTRL_CMD_CLIENT_GET_ADDR_SPACE_TYPE", "NV0000_CTRL_CLIENT_GET_ADDR_SPACE_TYPE_PARAMS"),
